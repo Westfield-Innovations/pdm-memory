@@ -155,6 +155,17 @@ The probe install clips call `run(...)` with a real AI, not a stand-in.
   not by editing frames. If a take shows any of the words, it is discarded and
   re-recorded; it is never committed, even on a branch.
 
+### Showing the AI's findings (decided, 2026-12-09)
+
+The probe clips may show the last lines of the AI's report (its conclusion),
+not only the verdict and credit lines. Every take is checked before commit:
+the recording's full screen text (VHS text output, all frames) is compared with
+the probe's published words, and any shared run of 5 words fails the take,
+which is then discarded. Frames are still reviewed by eye. A browser recording
+of the azus.ai tool pages (approach C) was dropped: those pages are static text
+of the words with no run or output, so recording them would put the words in
+the repo without showing what the probe finds.
+
 ### Releases and PyPI (my call)
 
 PyPI shows the README of the last release. The `pdm-memory` 0.2.8 release
