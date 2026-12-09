@@ -108,7 +108,8 @@ def main() -> None:
             "  tag overlap × domain match × pressure proximity."
         )
 
-        hits = mem.recall(query, k=3, search_cost=0.55, reinforce=True)
+        hits = mem.recall(query, k=3, search_cost=0.55)
+        mem.touch([h.id for h in hits])
         print()
         print(f"  {'#':<3} {'P_eff':>6}  {'Couple':>7}  {'Tags':<28}  Text")
         print(f"  {'─' * 3} {'─' * 6}  {'─' * 7}  {'─' * 28}  {'─' * 36}")
