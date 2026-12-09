@@ -1,11 +1,8 @@
 import subprocess
 import sys
-import tomllib
-from pathlib import Path
+from importlib.metadata import requires
 
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
 
 EXAMPLE_NAMES = [
     "hello_pdm",
@@ -16,8 +13,7 @@ EXAMPLE_NAMES = [
 
 
 def test_typing_extensions_is_declared():
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    deps = data["project"]["dependencies"]
+    deps = requires("pdm-memory") or []
     assert any(
         dep.startswith(("typing_extensions", "typing-extensions")) for dep in deps
     )
