@@ -1,7 +1,7 @@
 # README videos for the public SDKs — design
 
 Date: 2026-12-09
-Status: draft for approval
+Status: awaiting approval
 
 ## Intent
 
@@ -109,11 +109,10 @@ rewritten.
 
 One install clip each: `pip install ghost-word-probe` (resp. the noun-probe
 package) → a short Python snippet calling `run(...)` → the report's end with
-its credit lines. Placed directly under the intro, above `## Install`.
+its credit lines, using a real AI (see below). Placed directly under the intro, above `## Install`.
 
 The clip must not show the probe's words: no `ghost-probe` CLI output and no
-`prompt(...)` output on camera. What the report shows on screen is open (see
-Open questions).
+`prompt(...)` output on camera.
 
 ### Re-recording
 
