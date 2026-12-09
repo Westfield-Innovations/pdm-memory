@@ -14,6 +14,24 @@ Your LLM forgets everything between conversations. The standard fix — stuff a 
 - 🛡️ **Guarded agents.** Pass a rule as a string — blocks actions that contradict it. No store required. Catches contradicting facts automatically.
 - ⚡ **Ten minutes.** `pip install pdm-memory` → three lines → persistent memory.
 
+![Install pdm-memory from PyPI and run the hello-world example](https://raw.githubusercontent.com/Westfield-Innovations/pdm-memory/main/docs/media/install.gif)
+
+*Install from PyPI and run the first example in under a minute. No API key needed.*
+
+### See it run
+
+**A rule blocks an action that breaks it.** The guard needs no store: pass the rule as a string.
+
+![The standalone guard blocks an intent that contradicts a rule](https://raw.githubusercontent.com/Westfield-Innovations/pdm-memory/main/docs/media/guard.gif)
+
+**Contradicting facts get caught and merged into one.**
+
+![Two conflicting deadlines are detected and reconciled](https://raw.githubusercontent.com/Westfield-Innovations/pdm-memory/main/docs/media/contradictions.gif)
+
+**Memories know when things happened and when they are due.**
+
+![Recall with event times and deadlines](https://raw.githubusercontent.com/Westfield-Innovations/pdm-memory/main/docs/media/temporal.gif)
+
 📖 **Documentation:** [azus.ai/support](https://azus.ai/support)
 
 **Benchmarks vs standard RAG:** PDM wins **7 of 8** metrics — **15×** fewer tokens, **35×** less storage. One loss published. [See full methodology →](https://azus.ai/pdm/benchmarks)
