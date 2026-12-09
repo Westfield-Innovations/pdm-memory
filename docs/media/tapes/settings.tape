@@ -1,0 +1,9 @@
+Set Shell "bash"
+Set FontSize 15
+Set Width 1200
+Set Height 760
+Set Padding 16
+Set Theme "Dracula"
+Set TypingSpeed 35ms
+Set PlaybackSpeed 1
+Env PIP_DISABLE_PIP_VERSION_CHECK "1"
