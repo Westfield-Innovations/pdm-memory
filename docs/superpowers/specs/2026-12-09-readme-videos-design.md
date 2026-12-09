@@ -29,7 +29,7 @@ No existing videos are available, so all clips are produced here.
 - Voice-over or narration.
 - Recording a real desktop/screen or a person.
 - Browser recordings of azus.ai pages (approach C) — may come later, not now.
-- Changing what the SDKs do.
+- Changing what the SDKs do, beyond the `pdm-memory` 0.2.8 fix below.
 
 ## Anti-goals (a failure even if it technically works)
 
@@ -120,16 +120,53 @@ Open questions).
 `docs/media/README.md` in each repo lists the Homebrew install line and the one
 command per clip. Re-recording is manual; no CI job.
 
-## Open questions (for the requester)
+### Step 0: `pdm-memory` 0.2.8 (decided)
 
-1. **`hello_pdm` prints a `DeprecationWarning` at the top of its output** (it
-   calls `recall(reinforce=True)`). The install clip installs from PyPI, so
-   whatever is published is what shows. Options: fix the example and release a
-   new `pdm-memory` version before recording, or record the install clip from a
-   local build that has the fix.
-2. **Probe clips: real AI or stand-in?** A real run needs an AI key at record
-   time and shows a real report; a stand-in returns a fixed answer and is
-   captioned as a stand-in.
+The published 0.2.7 crashes in a fresh environment: `pdm_memory/memory.py`
+imports `typing_extensions`, which `pyproject.toml` does not declare. All
+examples fail with `ModuleNotFoundError`. After that, `hello_pdm` prints a
+`DeprecationWarning` (it calls `recall(reinforce=True)`).
+
+Before any `pdm-memory` recording:
+
+1. Declare `typing_extensions` in `pyproject.toml` dependencies.
+2. Change `hello_pdm` to the non-deprecated call (`recall(...)` without
+   `reinforce`, then `Memory.touch()` on the ids used), with the same printed
+   story.
+3. Check every example used in a clip runs with no warning in a fresh venv.
+4. Bump the version to 0.2.8.
+
+Recording happens only after 0.2.8 is on PyPI, so the install clip shows exactly
+what a user gets. Publishing to PyPI is done by whoever holds the PyPI release
+rights, not as part of this work's code; recording waits on it.
+
+### Probe clips use a real AI (decided)
+
+The probe install clips call `run(...)` with a real AI, not a stand-in.
+
+- Prerequisite: an AI API key available to the recording shell (not committed,
+  not shown on screen; the tape reads it from the environment).
+- The `my_ai` function shown on screen is a short real call to that provider.
+- Before a probe GIF is committed, every frame is reviewed for any of the
+  probe's words (the AI's report may quote them). The clip shows only the
+  verdict and the credit lines at the end of the report; anything longer is
+  cut by what the snippet prints (e.g. the verdict line plus the credit lines),
+  not by editing frames. If a take shows any of the words, it is discarded and
+  re-recorded; it is never committed, even on a branch.
+
+### Releases and PyPI (my call)
+
+PyPI shows the README of the last release. The `pdm-memory` 0.2.8 release
+carries the fix; its README gets the clips in a follow-up release (0.2.9) once
+the GIFs are on `main`, since the absolute GIF URLs only resolve after merge.
+The probe READMEs reach PyPI at each probe's next normal release.
+
+### Recording settings (my calls)
+
+- Tapes run Python 3.12 (newest version the classifiers list).
+- `PIP_DISABLE_PIP_VERSION_CHECK=1` so pip's update notice stays off camera.
+- One pull request per repo, GIFs and README together. Nothing is pushed or
+  opened without explicit permission each time.
 
 ## Left to the builder
 
