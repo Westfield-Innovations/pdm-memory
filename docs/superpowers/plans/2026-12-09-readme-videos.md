@@ -6,7 +6,7 @@
 
 **Architecture:** Each clip is a VHS `.tape` script committed next to the GIF it renders, under `docs/media/` in each repo. All tapes `Source` one shared `settings.tape` per repo so the set looks alike. READMEs link GIFs by absolute `raw.githubusercontent.com/.../main/...` URL so they also render on PyPI. A small test per repo pins that every linked GIF exists and stays under the size limit.
 
-**Tech Stack:** VHS (charmbracelet; pulls in `ffmpeg`, `ttyd`) via Homebrew, Python 3.12 (Homebrew `python@3.12`), pytest (pdm-memory), unittest (probes), Anthropic Python SDK for the probe clips' real AI.
+**Tech Stack:** VHS (charmbracelet; pulls in `ffmpeg`, `ttyd`) via Homebrew, Python 3.12 (Homebrew `python@3.12`), pytest (pdm-memory), unittest (probes), xAI Grok via `urllib` (stdlib) for the probe clips' real AI.
 
 **Spec:** `docs/superpowers/specs/2026-12-09-readme-videos-design.md` (in `pdm-memory`)
 
@@ -115,7 +115,7 @@ Same branch.
 
 ### Task 4: `ghost-probe` install clip (real AI)
 
-Repo `ghost-probe`, branch `docs/add-readme-video`. Prerequisite: `ANTHROPIC_API_KEY` set in the recording shell (user provides; Step 1 checks only that it is non-empty).
+Repo `ghost-probe`, branch `docs/add-readme-video`. Prerequisite: `XAI_API_KEY` in `/Users/admin/Azus/companion_api/core/.env` (Step 1 checks only that it is non-empty; never print it).
 
 **Files:**
 - Create: `docs/media/tapes/settings.tape` (copy of Task 2's), `docs/media/tapes/install.tape`, `docs/media/install.gif`, `docs/media/README.md`
@@ -125,9 +125,9 @@ Repo `ghost-probe`, branch `docs/add-readme-video`. Prerequisite: `ANTHROPIC_API
 **Interfaces:**
 - Consumes: `settings.tape`, `test_readme_media` pattern.
 
-- [ ] **Step 1:** `test -n "$ANTHROPIC_API_KEY"` — if empty, stop and ask the user.
+- [ ] **Step 1:** check `XAI_API_KEY` in that `.env` is non-empty (print its length only) — if empty, stop and ask the user.
 - [ ] **Step 2: Write the failing test**, run `python3 -m unittest tests.test_readme_media` — FAIL.
-- [ ] **Step 3: Write `install.tape`.** Hidden setup: temp dir, venv, `pip install -q anthropic`. Shown: `pip install -q ghost-word-probe`, then a short typed `demo.py` (via heredoc) that: defines `my_ai(text)` calling Anthropic Messages with model `claude-haiku-5-5`; runs `ghost_probe.run(subject=..., boundary=..., ask=my_ai)` on a harmless sample word; prints **only** the line matching `\b(GHOST|REAL|SPLIT)\b` and the last 4 lines (credit). Then `python demo.py`.
+- [ ] **Step 3: Write `install.tape`.** Hidden setup: temp dir, venv, `export XAI_API_KEY=...` read from that `.env` (inside `Hide`), `clear`. Shown: `pip install -q ghost-word-probe`, then a short typed `demo.py` (via heredoc) that: defines `my_ai(text)` POSTing to `https://api.x.ai/v1/chat/completions` with `urllib.request`, model `grok-4-1-fast-non-reasoning`, key from `os.environ["XAI_API_KEY"]`; runs `ghost_probe.run(subject=..., boundary=..., ask=my_ai)` on a harmless sample word; prints **only** the line matching `\b(GHOST|REAL|SPLIT)\b` and the last 4 lines (credit). Then `python demo.py`.
 - [ ] **Step 4: Render.** `vhs docs/media/tapes/install.tape`.
 - [ ] **Step 5: Review every frame.** Extract all frames (`fps=2`) and read each: nothing but the commands, `demo.py`, the verdict line and the credit lines. Any probe text, any error, or the key → `rm docs/media/install.gif`, adjust, re-render. Never `git add` an unreviewed GIF.
 - [ ] **Step 6: README + `docs/media/README.md`** (note the key requirement). The lines `tests/test_package.py` requires stay.

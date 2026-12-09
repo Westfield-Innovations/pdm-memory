@@ -143,8 +143,10 @@ rights, not as part of this work's code; recording waits on it.
 
 The probe install clips call `run(...)` with a real AI, not a stand-in.
 
-- Prerequisite: an AI API key available to the recording shell (not committed,
-  not shown on screen; the tape reads it from the environment).
+- The AI is xAI Grok (`grok-4-1-fast-non-reasoning`), called through its
+  OpenAI-compatible endpoint with the standard library. The key is the existing
+  `XAI_API_KEY` from `companion_api/core/.env`, loaded in the tape's hidden setup
+  (not committed, not shown on screen).
 - The `my_ai` function shown on screen is a short real call to that provider.
 - Before a probe GIF is committed, every frame is reviewed for any of the
   probe's words (the AI's report may quote them). The clip shows only the
