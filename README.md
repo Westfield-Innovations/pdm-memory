@@ -7,7 +7,7 @@
 
 Your LLM forgets everything between conversations. The standard fix — stuff a vector database into the context window — is expensive, slow, and retrieves **what matches words, not what matters**.
 
-**PDM stores meaning signatures instead of raw text.** Memories that get used grow stronger. Memories that don't, fade. Retrieval works by resonance: the question itself surfaces what's relevant, instead of a keyword search digging for it.
+**PDM stores meaning signatures instead of raw text.** Memories that prove right grow stronger. Memories that mislead lose authority. Memories that go unused fade. Retrieval works by resonance: the question itself surfaces what's relevant, instead of a keyword search digging for it.
 
 - 🔑 **Your API key.** Works with your existing Anthropic/OpenAI account.
 - 🗄️ **Your storage.** One local file. Your data never leaves your machine. Check the source — there's no phone-home in it.
