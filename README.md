@@ -4,6 +4,16 @@
 [![Python](https://img.shields.io/pypi/pyversions/pdm-memory)](https://pypi.org/project/pdm-memory/)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20ELv2-blue)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-azus.ai%2Fsupport-blue)](https://azus.ai/support)
+[![New to GitHub? Start Here](https://img.shields.io/badge/New_to_GitHub%3F-Start_Here-2ea44f)](docs/start-here.md)
+
+> ### New to GitHub? You're in the right place!
+> You don't need to be a programmer to use our technology. Don't worry about the folders, files, or code on this page.
+>
+> We've created simple step-by-step videos that show you exactly where to click, exactly what to type, what you should see on your screen, and how to get our technology working for you.
+>
+> [![Start Here — Beginner Videos](https://img.shields.io/badge/▶_Start_Here-Beginner_Videos-2ea44f?style=for-the-badge)](docs/start-here.md)
+>
+> No programming experience required. We'll walk you through it.
 
 Your LLM forgets everything between conversations. The standard fix — stuff a vector database into the context window — is expensive, slow, and retrieves **what matches words, not what matters**.
 
