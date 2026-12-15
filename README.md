@@ -4,6 +4,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/pdm-memory)](https://pypi.org/project/pdm-memory/)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20ELv2-blue)](LICENSE)
 [![Documentation](https://img.shields.io/badge/Docs-azus.ai%2Fsupport-blue)](https://azus.ai/support)
+[![New to GitHub? Start Here](https://img.shields.io/badge/New_to_GitHub%3F-Start_Here-2ea44f)](docs/start-here.md)
 
 > ### New to GitHub? You're in the right place!
 > You don't need to be a programmer to use our technology. Don't worry about the folders, files, or code on this page.
