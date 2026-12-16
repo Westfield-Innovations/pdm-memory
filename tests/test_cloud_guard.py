@@ -9,6 +9,7 @@ from pdm_memory.cloud_ledgers import CloudGuardedEffects, DispatchUnrecorded
 from pdm_memory.cloud_ledgers.testing import in_process
 from pdm_memory.guarded_effects import (
     CheckResult,
+    ConfigurationError,
     EffectRequest,
     GuardedEffects,
     LedgerIntegrityError,
@@ -351,3 +352,43 @@ def test_the_cloud_target_may_be_passed_by_name(tmp_path):
     )
     assert type(copy.copy(local)) is GuardedEffects
     local.close()
+
+
+def test_a_cloud_ledger_refuses_a_card_it_cannot_enforce(tmp_path):
+    from pdm_memory.guarded_effects import BoundaryCard, BudgetKey, BudgetRule
+    from tests.test_guarded_effects_v3 import card_content, rule
+
+    card = BoundaryCard.from_mapping(card_content())
+    with pytest.raises(ConfigurationError, match="card"):
+        GuardedEffects(
+            in_process(tmp_path / "g.db"),
+            owner="shop",
+            program_version="v",
+            policy_version="p",
+            openings=[
+                Opening("send_notice", "receiver:sms", lambda r: {}, lambda r: True)
+            ],
+            card=card,
+        )
+    with pytest.raises(ConfigurationError, match="recheck"):
+        GuardedEffects(
+            in_process(tmp_path / "h.db"),
+            owner="o",
+            program_version="v",
+            policy_version="p",
+            openings=[
+                Opening(
+                    "set", "pump", lambda r: {}, lambda r: True, recheck=lambda r: True
+                )
+            ],
+        )
+    with (
+        guard(in_process(tmp_path / "i.db")) as g,
+        pytest.raises(ConfigurationError, match="budget"),
+    ):
+        g.charge(
+            BudgetKey("o", "m", "op", "d"),
+            BudgetRule.from_mapping(rule()),
+            records=[],
+            nbytes=0,
+        )

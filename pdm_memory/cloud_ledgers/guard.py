@@ -16,6 +16,7 @@ from pdm_memory.guarded_effects import (
     CONDITION,
     VALIDATOR,
     ActionReceipt,
+    BoundaryCard,
     CheckResult,
     EffectRequest,
     GuardedEffects,
@@ -67,9 +68,20 @@ class CloudGuardedEffects(GuardedEffects):
         max_state_bytes: int = 1_048_576,
         max_result_bytes: int = 65_536,
         replace_config: bool = False,
+        card: BoundaryCard | None = None,
     ) -> None:
         if type(replace_config) is not bool:
             raise TypeError("replace_config must be bool")
+        # The host ledger does not yet enforce the V3 contracts; refuse them
+        # rather than appear to hold a boundary it does not.
+        if card is not None:
+            raise ConfigurationError(
+                "a cloud ledger cannot enforce a boundary card yet"
+            )
+        if any(getattr(o, "recheck", None) is not None for o in openings):
+            raise ConfigurationError("a cloud ledger cannot run a release recheck yet")
+        self._card = None
+        self._records_releases = False
         self.owner = _name(owner, "owner")
         self.program_version = _name(program_version, "program_version")
         self.policy_version = _name(policy_version, "policy_version")
@@ -155,6 +167,9 @@ class CloudGuardedEffects(GuardedEffects):
 
     def start_branch(self, branch_id: str) -> None:
         self._call("start_branch", branch_id=branch_id)
+
+    def charge(self, *args: Any, **kwargs: Any) -> None:
+        raise ConfigurationError("a cloud ledger cannot keep budgets yet")
 
     def receipt(self, action_id: str) -> ActionReceipt:
         return self._call("receipt", action_id=action_id)

@@ -14,6 +14,13 @@ Default bounds: 64 KiB request/result/check evidence, 128 pending actions,
 1 MiB per application checkpoint, 32 JSON levels, 10,000 JSON values. The
 append-only history and checkpoints require owner-managed disk capacity and
 retention; they are never silently decayed like ordinary memories.
+
+Fast Restore V3 contracts (all optional; a controller without them behaves as
+before): a ``BoundaryCard`` the owner fixes at construction, cumulative
+read/release budgets kept in this database, and a release recheck at final
+dispatch. With a card, every release-time refusal is recorded as
+``RELEASE_DENIED`` and every admitted one as ``RELEASE_AUTHORIZED``, apart
+from the dispatch outcome that follows it.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ import json
 import math
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -35,8 +43,14 @@ from pdm_memory._ledger.db import Database, Row
 from pdm_memory._ledger.errors import ConfigurationError, LedgerIntegrityError
 
 __all__ = [
+    "AccessRule",
     "ActionReceipt",
+    "BoundaryCard",
     "BranchError",
+    "BudgetExceeded",
+    "BudgetKey",
+    "BudgetRule",
+    "CardInvalid",
     "CheckResult",
     "ConditionVerdict",
     "ConfigurationError",
@@ -45,7 +59,9 @@ __all__ = [
     "IdReuseError",
     "LedgerIntegrityError",
     "Opening",
+    "Protection",
     "RecoveryContext",
+    "ReleaseRule",
     "ResourceLimitError",
 ]
 
@@ -95,6 +111,237 @@ class Opening:
     validate: Callable[[EffectRequest], Any]
     check: Callable[[EffectRequest], Any] | None = None
     max_dispatches: int | None = None
+    # Asked at final dispatch, after the card's own checks: the owner's current
+    # generation, mode, recipient. Answers like ``check``; only SATISFIED releases.
+    recheck: Callable[[EffectRequest], Any] | None = None
+
+
+class Protection(str, Enum):
+    """Fast Restore V3 §2: what keeps the guard apart from the worker, and
+    what a recovery survives."""
+
+    COOPERATIVE = "cooperative"
+    ISOLATED = "isolated"
+    HOST_LOSS = "host_loss"
+
+
+class CardInvalid(ValueError):
+    """A boundary card that lacks a V3 section or contradicts itself."""
+
+
+class BudgetExceeded(ResourceLimitError):
+    """A cumulative budget's hard ceiling; nothing was delivered."""
+
+    def __init__(self, window: str, measure: str) -> None:
+        self.window = window
+        self.measure = measure
+        super().__init__(f"{window} window {measure} ceiling reached")
+
+
+@dataclass(frozen=True)
+class BudgetKey:
+    """What a budget counts against. No session or execution id: a budget
+    outlives both."""
+
+    owner: str
+    module: str
+    operation: str
+    destination: str
+
+
+_BUDGET_FIELDS = (
+    "short_seconds",
+    "short_records",
+    "long_seconds",
+    "long_records",
+    "max_bytes",
+    "max_requests",
+)
+
+
+@dataclass(frozen=True)
+class BudgetRule:
+    """Two windows: the short one bounds distinct records, bytes and
+    requests; the long one bounds distinct records. A record counts once per
+    window."""
+
+    short_seconds: int
+    short_records: int
+    long_seconds: int
+    long_records: int
+    max_bytes: int
+    max_requests: int
+
+    def __post_init__(self) -> None:
+        for name in _BUDGET_FIELDS:
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"budget {name} must be a positive integer")
+        if self.short_seconds >= self.long_seconds:
+            raise ValueError("the short budget window must be shorter than the long one")
+
+    @classmethod
+    def from_mapping(cls, content: Mapping[str, Any]) -> BudgetRule:
+        if not isinstance(content, Mapping) or set(content) != set(_BUDGET_FIELDS):
+            raise ValueError(f"a budget rule has exactly: {', '.join(_BUDGET_FIELDS)}")
+        return cls(**{name: content[name] for name in _BUDGET_FIELDS})
+
+    def to_mapping(self) -> dict[str, int]:
+        return {name: getattr(self, name) for name in _BUDGET_FIELDS}
+
+
+@dataclass(frozen=True)
+class AccessRule:
+    """A read or change the card permits, and the fields it may touch."""
+
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReleaseRule:
+    """A release the card permits: its one destination and the fields it may carry."""
+
+    destination: str
+    fields: tuple[str, ...]
+
+
+_CARD_SECTIONS = (
+    "identity_admission",
+    "reads",
+    "changes",
+    "releases",
+    "relationships",
+    "fault_containment",
+    "witness_recovery",
+    "budgets",
+)
+
+
+def _card_fields(rule: Any, where: str) -> tuple[str, ...]:
+    fields = rule.get("fields") if isinstance(rule, Mapping) else None
+    if not isinstance(fields, list) or not all(type(f) is str and f for f in fields):
+        raise CardInvalid(f"{where} lists its fields as a list of names")
+    return tuple(fields)
+
+
+@dataclass(frozen=True)
+class BoundaryCard:
+    """The boundary card, V3 (Fast Restore V3 §3).
+
+    The owner hands it to ``GuardedEffects`` at construction; the controller
+    keeps its own copy, and a different card needs ``replace_config=True``,
+    which fences work staged under the old one. A module has no call that
+    changes it. Operations, fields and destinations the card does not list
+    are refused. ``relationships``, ``witness_recovery`` and the rest of
+    ``identity_admission`` and ``fault_containment`` are carried for the
+    application; the controller enforces releases, fields, destinations,
+    budgets and the declared operations.
+    """
+
+    revision: int
+    protection: Protection
+    identity_admission: dict[str, Any]
+    reads: dict[str, AccessRule]
+    changes: dict[str, AccessRule]
+    releases: dict[str, ReleaseRule]
+    relationships: dict[str, Any]
+    fault_containment: dict[str, Any]
+    witness_recovery: dict[str, Any]
+    budgets: dict[str, BudgetRule]
+
+    @classmethod
+    def from_mapping(cls, content: Mapping[str, Any]) -> BoundaryCard:
+        """A card from its JSON form; ``CardInvalid`` unless whole and consistent."""
+        if not isinstance(content, Mapping):
+            raise CardInvalid("a card is a JSON object")
+        try:
+            content = json.loads(_json(dict(content), 1_048_576))
+        except (TypeError, ValueError) as exc:
+            raise CardInvalid(f"a card is plain JSON: {exc}") from None
+        for section in _CARD_SECTIONS:
+            if not isinstance(content.get(section), dict):
+                raise CardInvalid(f"the card has no {section!r} section")
+        revision = content.get("revision")
+        if type(revision) is not int or revision < 0:
+            raise CardInvalid("the card names its revision")
+        try:
+            protection = Protection(content.get("protection"))
+        except ValueError:
+            raise CardInvalid(
+                f"protection is one of: {', '.join(p.value for p in Protection)}"
+            ) from None
+        admission = content["identity_admission"]
+        for name in ("owner", "module"):
+            if type(admission.get(name)) is not str or not admission[name].strip():
+                raise CardInvalid(f"identity_admission names the {name}")
+        reads = {n: AccessRule(_card_fields(r, f"read {n}")) for n, r in content["reads"].items()}
+        changes = {
+            n: AccessRule(_card_fields(r, f"change {n}")) for n, r in content["changes"].items()
+        }
+        releases = {}
+        for name, rule in content["releases"].items():
+            fields = _card_fields(rule, f"release {name}")
+            destination = rule.get("destination")
+            if type(destination) is not str or not destination.strip():
+                raise CardInvalid(f"release {name} names its destination")
+            releases[name] = ReleaseRule(destination, fields)
+        names = [*reads, *changes, *releases]
+        if len(names) != len(set(names)):
+            raise CardInvalid("an operation is listed in more than one section")
+        violations = content["fault_containment"].get("violations")
+        if not isinstance(violations, list) or not all(type(v) is str for v in violations):
+            raise CardInvalid("fault_containment lists the qualifying violations")
+        if set(violations) & set(names):
+            raise CardInvalid("a qualifying violation is also a permitted operation")
+        budgets = {}
+        for name, rule in content["budgets"].items():
+            try:
+                budgets[name] = BudgetRule.from_mapping(rule)
+            except (TypeError, ValueError) as exc:
+                raise CardInvalid(f"the budget of {name}: {exc}") from None
+        if set(budgets) != set(names):
+            missing = sorted(set(names) - set(budgets))
+            extra = sorted(set(budgets) - set(names))
+            raise CardInvalid(f"budgets must match operations; missing {missing}, unknown {extra}")
+        return cls(
+            revision,
+            protection,
+            admission,
+            reads,
+            changes,
+            releases,
+            content["relationships"],
+            content["fault_containment"],
+            content["witness_recovery"],
+            budgets,
+        )
+
+    def to_mapping(self) -> dict[str, Any]:
+        return json.loads(
+            json.dumps(
+                {
+                    "revision": self.revision,
+                    "protection": self.protection.value,
+                    "identity_admission": self.identity_admission,
+                    "reads": {n: {"fields": list(r.fields)} for n, r in self.reads.items()},
+                    "changes": {n: {"fields": list(r.fields)} for n, r in self.changes.items()},
+                    "releases": {
+                        n: {"destination": r.destination, "fields": list(r.fields)}
+                        for n, r in self.releases.items()
+                    },
+                    "relationships": self.relationships,
+                    "fault_containment": self.fault_containment,
+                    "witness_recovery": self.witness_recovery,
+                    "budgets": {n: r.to_mapping() for n, r in self.budgets.items()},
+                }
+            )
+        )
+
+    def fingerprint(self) -> str:
+        return _hash(_json(self.to_mapping(), 1_048_576))
+
+    def operations(self) -> tuple[str, ...]:
+        return (*self.reads, *self.changes, *self.releases)
 
 
 @dataclass(frozen=True)
@@ -180,11 +427,13 @@ def _json(value: Any, limit: int) -> str:
     return encoded
 
 
-def _openings_hash(openings: Mapping[tuple[str, str], Opening]) -> str:
+def _openings_hash(
+    openings: Mapping[tuple[str, str], Opening], card: BoundaryCard | None = None
+) -> str:
     # Callables have no stable identity across processes, so the fingerprint
     # covers the declared scope: which openings exist, their allowance and
     # whether a current check is required.
-    return _hash(
+    base = _hash(
         json.dumps(
             sorted(
                 [op, target, o.max_dispatches, o.check is not None]
@@ -192,12 +441,24 @@ def _openings_hash(openings: Mapping[tuple[str, str], Opening]) -> str:
             )
         )
     )
+    rechecked = sorted([op, target] for (op, target), o in openings.items() if o.recheck)
+    if card is None and not rechecked:
+        # Unchanged for controllers without the V3 contracts, so their
+        # ledgers reopen without replace_config.
+        return base
+    return _hash(json.dumps([base, card.fingerprint() if card else None, rechecked]))
 
 
 _TERMINAL = {"REJECTED", "CANCELLED", "RETURNED", "OBSERVED"}
 
 VALIDATOR = "parameter validator"
 CONDITION = "current condition"
+RECHECK = "release recheck"
+
+
+def _now() -> float:
+    """The clock of every budget window; tests replace it to be exact."""
+    return time.time()
 
 # (callback, encoded request, label) -> verdict; GuardedEffects._judge runs it in process.
 Judge = Callable[[Callable[[EffectRequest], Any] | None, str, str], ConditionVerdict]
@@ -218,6 +479,8 @@ def _check_openings(openings: list[Opening]) -> dict[tuple[str, str], Opening]:
             raise TypeError("each opening requires trusted handler and validate callables")
         if opening.check is not None and not callable(opening.check):
             raise TypeError("opening check must be callable")
+        if opening.recheck is not None and not callable(opening.recheck):
+            raise TypeError("opening recheck must be callable")
         if opening.max_dispatches is not None and (
             type(opening.max_dispatches) is not int or opening.max_dispatches < 0
         ):
@@ -276,8 +539,33 @@ def _ge_openings_hash(db: Database) -> None:
         db.execute("ALTER TABLE ge_config ADD COLUMN openings_hash TEXT NOT NULL DEFAULT ''")
 
 
+def _ge_budgets(db: Database) -> None:
+    # Cumulative budgets (Fast Restore V3 §4): one counter row per key and
+    # window, and the distinct records each window has counted.
+    db.create_tables(
+        """
+        CREATE TABLE IF NOT EXISTS ge_budgets (
+          owner TEXT NOT NULL, principal TEXT NOT NULL, module TEXT NOT NULL,
+          operation TEXT NOT NULL, destination TEXT NOT NULL,
+          window_seconds INTEGER NOT NULL, window_start INTEGER NOT NULL,
+          records INTEGER NOT NULL, bytes INTEGER NOT NULL,
+          requests INTEGER NOT NULL, refusals INTEGER NOT NULL,
+          PRIMARY KEY(owner, principal, module, operation, destination,
+                      window_seconds, window_start));
+        CREATE TABLE IF NOT EXISTS ge_budget_records (
+          owner TEXT NOT NULL, principal TEXT NOT NULL, module TEXT NOT NULL,
+          operation TEXT NOT NULL, destination TEXT NOT NULL,
+          window_seconds INTEGER NOT NULL, window_start INTEGER NOT NULL,
+          record_ref TEXT NOT NULL,
+          PRIMARY KEY(owner, principal, module, operation, destination,
+                      window_seconds, window_start, record_ref));
+        """,
+        append_only={"ge_budget_records": "counted budget records are append-only"},
+    )
+
+
 # Append a step to change the schema; never edit a step that has shipped.
-_GE_MIGRATIONS = (_ge_tables, _ge_openings_hash)
+_GE_MIGRATIONS = (_ge_tables, _ge_openings_hash, _ge_budgets)
 
 
 class GuardedEffects:
@@ -301,6 +589,15 @@ class GuardedEffects:
     FULL SQLite synchronization requests durable commits on supported storage;
     the filesystem/hardware must honor those requests. This is not protection
     against an administrator replacing the database or deleting its tail.
+
+    With ``card=``, the controller also enforces a V3 boundary card at final
+    dispatch: the request's declared ``parameters["fields"]`` must be on the
+    card for its operation and the target must be the card's destination;
+    then the opening's ``recheck`` is asked; then the operation's budget is
+    charged, keyed by the card's ``identity_admission`` owner and module, the
+    operation and the destination. ``parameters["records"]`` names the
+    records a release carries (by default the action itself). Each refusal is
+    recorded and nothing is delivered.
     """
 
     def __new__(cls, path: Any = None, *args: Any, **kwargs: Any) -> GuardedEffects:  # noqa: PYI034
@@ -326,11 +623,14 @@ class GuardedEffects:
         max_state_bytes: int = 1_048_576,
         max_result_bytes: int = 65_536,
         replace_config: bool = False,
+        card: BoundaryCard | None = None,
     ) -> None:
         if not str(path) or str(path) == ":memory:":
             raise ValueError("a durable on-disk ledger path is required")
         if type(replace_config) is not bool:
             raise TypeError("replace_config must be bool")
+        if card is not None and not isinstance(card, BoundaryCard):
+            raise TypeError("card must be a BoundaryCard")
         self.owner = _name(owner, "owner")
         self.program_version = _name(program_version, "program_version")
         self.policy_version = _name(policy_version, "policy_version")
@@ -345,7 +645,20 @@ class GuardedEffects:
         self.max_request_bytes, self.max_pending = max_request_bytes, max_pending
         self.max_state_bytes, self.max_result_bytes = max_state_bytes, max_result_bytes
         self._openings = _check_openings(openings)
-        self._openings_hash = _openings_hash(self._openings)
+        # The controller's own copy: later changes to the caller's objects
+        # cannot reach it.
+        self._card = BoundaryCard.from_mapping(card.to_mapping()) if card else None
+        if self._card is not None:
+            for operation, target in self._openings:
+                if operation in self._card.releases:
+                    if target != self._card.releases[operation].destination:
+                        raise CardInvalid(f"{operation} may only release to the card's destination")
+                elif operation not in self._card.changes:
+                    raise CardInvalid(f"{operation} is not a release or change on the card")
+        self._records_releases = self._card is not None or any(
+            o.recheck for o in self._openings.values()
+        )
+        self._openings_hash = _openings_hash(self._openings, self._card)
         self._lock = threading.RLock()
         self._in_flight: set[str] = set()
         self._conn = Database(path, lock_key="pdm:ge")
@@ -410,15 +723,17 @@ class GuardedEffects:
                             },
                         )
                 if current is None or replace_config:
-                    self._append(
-                        "CONFIGURATION_ACTIVATED",
-                        {
-                            "program_version": self.program_version,
-                            "policy_version": self.policy_version,
-                            "openings_hash": self._openings_hash,
-                            "config_epoch": self._config_epoch,
-                        },
-                    )
+                    activated = {
+                        "program_version": self.program_version,
+                        "policy_version": self.policy_version,
+                        "openings_hash": self._openings_hash,
+                        "config_epoch": self._config_epoch,
+                    }
+                    if self._card is not None:
+                        activated["card_hash"] = self._card.fingerprint()
+                        activated["card_revision"] = self._card.revision
+                        activated["protection"] = self._card.protection.value
+                    self._append("CONFIGURATION_ACTIVATED", activated)
         except BaseException:
             self._conn.close()
             raise
@@ -447,6 +762,155 @@ class GuardedEffects:
 
     def __exit__(self, *args: Any) -> None:
         self.close()
+
+    @property
+    def card(self) -> BoundaryCard | None:
+        """A copy of the card in force; changing it changes nothing here."""
+        return BoundaryCard.from_mapping(self._card.to_mapping()) if self._card else None
+
+    def charge(
+        self,
+        key: BudgetKey,
+        rule: BudgetRule,
+        *,
+        records: list[str],
+        nbytes: int,
+        now: float | None = None,
+    ) -> None:
+        """Count one owner-side read against its cumulative budget, or raise
+        ``BudgetExceeded`` before the data leaves. Counters live in this
+        database, so they survive restarts and new sessions. A refusal is
+        counted and kept."""
+        if not isinstance(key, BudgetKey) or not isinstance(rule, BudgetRule):
+            raise TypeError("charge takes a BudgetKey and a BudgetRule")
+        for label in ("owner", "module", "operation", "destination"):
+            _name(getattr(key, label), label)
+        if type(records) is not list or not all(type(r) is str and r for r in records):
+            raise TypeError("records must be a list of nonempty record references")
+        if type(nbytes) is not int or nbytes < 0:
+            raise ValueError("nbytes must be a nonnegative integer")
+        with self._transaction():
+            self._assert_current_config()
+            failure = self._charge(key, rule, records, nbytes, _now() if now is None else now)
+        if failure is not None:
+            raise BudgetExceeded(*failure)
+
+    def _charge(
+        self, key: BudgetKey, rule: BudgetRule, records: list[str], nbytes: int, now: float
+    ) -> tuple[str, str] | None:
+        """Both windows' counters, in the caller's write transaction (which
+        serializes them): charged, or a refusal counted and (window, measure)
+        returned."""
+        moment = int(now)
+        counters = {}
+        for window, seconds in (("short", rule.short_seconds), ("long", rule.long_seconds)):
+            ident = (
+                self.owner,
+                key.owner,
+                key.module,
+                key.operation,
+                key.destination,
+                seconds,
+                moment - moment % seconds,
+            )
+            self._conn.execute(
+                "INSERT INTO ge_budgets VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)"
+                " ON CONFLICT DO NOTHING",
+                ident,
+            )
+            row = self._conn.execute(
+                "SELECT records, bytes, requests FROM ge_budgets WHERE owner=? AND principal=?"
+                " AND module=? AND operation=? AND destination=? AND window_seconds=?"
+                " AND window_start=?",
+                ident,
+            ).fetchone()
+            fresh = [
+                ref
+                for ref in sorted(set(records))
+                if not self._conn.execute(
+                    "SELECT 1 FROM ge_budget_records WHERE owner=? AND principal=? AND module=?"
+                    " AND operation=? AND destination=? AND window_seconds=? AND window_start=?"
+                    " AND record_ref=?",
+                    (*ident, ref),
+                ).fetchone()
+            ]
+            counters[window] = (ident, row, fresh)
+        _, short, short_fresh = counters["short"]
+        _, long_, long_fresh = counters["long"]
+        failure = None
+        if short["requests"] + 1 > rule.max_requests:
+            failure = ("short", "requests")
+        elif short["bytes"] + nbytes > rule.max_bytes:
+            failure = ("short", "bytes")
+        elif short["records"] + len(short_fresh) > rule.short_records:
+            failure = ("short", "records")
+        elif long_["records"] + len(long_fresh) > rule.long_records:
+            failure = ("long", "records")
+        where = (
+            " WHERE owner=? AND principal=? AND module=? AND operation=? AND destination=?"
+            " AND window_seconds=? AND window_start=?"
+        )
+        for ident, _, fresh in counters.values():
+            if failure is not None:
+                self._conn.execute(
+                    "UPDATE ge_budgets SET refusals=refusals+1" + where, ident
+                )
+                continue
+            self._conn.execute(
+                "UPDATE ge_budgets SET records=records+?, bytes=bytes+?, requests=requests+1"
+                + where,
+                (len(fresh), nbytes, *ident),
+            )
+            for ref in fresh:
+                self._conn.execute(
+                    "INSERT INTO ge_budget_records VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*ident, ref),
+                )
+        return failure
+
+    def _deny(
+        self,
+        action_id: str,
+        stage: str,
+        status: str,
+        disposition: CheckResult,
+        reason: str,
+        *,
+        evidence: Any = None,
+    ) -> ActionReceipt:
+        """Settle a release that will not dispatch. A refusal is recorded as a
+        denial of its own, apart from the action's status."""
+        if self._records_releases and status == "REJECTED":
+            self._append(
+                "RELEASE_DENIED",
+                {
+                    "stage": stage,
+                    "reason": str(reason)[:1024],
+                    "evidence": json.loads(_json(evidence, self.max_result_bytes)),
+                },
+                action_id,
+            )
+        return self._set(action_id, status, disposition, reason, evidence=evidence)
+
+    def _card_failure(self, request: EffectRequest) -> tuple[str, Any] | None:
+        """The card's own release check: exact target, declared fields."""
+        card = self._card
+        if card is None:
+            return None
+        rule: AccessRule | ReleaseRule
+        if request.operation in card.releases:
+            rule = card.releases[request.operation]
+            if request.target != rule.destination:
+                return "target_not_on_card", {"target": request.target}
+        else:
+            rule = card.changes[request.operation]
+        fields = request.parameters.get("fields")
+        if type(fields) is not list or not all(type(f) is str for f in fields):
+            return "fields_not_declared", None
+        extra = sorted(set(fields) - set(rule.fields))
+        if extra:
+            return "field_not_on_card", {"fields": extra}
+        return None
 
     def _append(self, kind: str, payload: dict[str, Any], action_id: str | None = None) -> int:
         # Payload sizes are bounded at their individual input boundaries.
@@ -782,7 +1246,9 @@ class GuardedEffects:
             request = self._request(encoded)
             failure = self._binding_failure(request, row["config_epoch"])
             if failure:
-                return self._set(action_id, "REJECTED", CheckResult.CONTRADICTED, failure), None
+                return self._deny(
+                    action_id, "binding", "REJECTED", CheckResult.CONTRADICTED, failure
+                ), None
             pending = self._conn.execute(
                 "SELECT action_id FROM ge_actions WHERE owner=? AND status IN ('DISPATCHING','UNCERTAIN') LIMIT 1",
                 (self.owner,),
@@ -798,8 +1264,9 @@ class GuardedEffects:
             opening = self._openings[(request.operation, request.target)]
             validation = judge(opening.validate, encoded, VALIDATOR)
             if validation.status != CheckResult.SATISFIED:
-                return self._set(
+                return self._deny(
                     action_id,
+                    "validate",
                     "REJECTED" if validation.status == CheckResult.CONTRADICTED else "HELD",
                     validation.status,
                     validation.reason or "parameters not established",
@@ -807,22 +1274,86 @@ class GuardedEffects:
                 ), None
             verdict = judge(opening.check, encoded, CONDITION)
             if verdict.status != CheckResult.SATISFIED:
-                return self._set(
+                return self._deny(
                     action_id,
+                    "check",
                     "REJECTED" if verdict.status == CheckResult.CONTRADICTED else "HELD",
                     verdict.status,
                     verdict.reason or "required condition not satisfied",
                     evidence=verdict.evidence,
                 ), None
+            # Final dispatch: the card, then the owner's recheck, then the budget.
+            refused = self._card_failure(request)
+            if refused:
+                return self._deny(
+                    action_id,
+                    "card",
+                    "REJECTED",
+                    CheckResult.CONTRADICTED,
+                    refused[0],
+                    evidence=refused[1],
+                ), None
+            if opening.recheck is not None:
+                rechecked = judge(opening.recheck, encoded, RECHECK)
+                if rechecked.status != CheckResult.SATISFIED:
+                    return self._deny(
+                        action_id,
+                        "recheck",
+                        "REJECTED" if rechecked.status == CheckResult.CONTRADICTED else "HELD",
+                        rechecked.status,
+                        rechecked.reason or "release recheck not satisfied",
+                        evidence=rechecked.evidence,
+                    ), None
             count = self.dispatch_count(request.operation, request.target)
             if opening.max_dispatches is not None and count >= opening.max_dispatches:
-                return self._set(
+                return self._deny(
                     action_id,
+                    "dispatch_limit",
                     "REJECTED",
                     CheckResult.CONTRADICTED,
                     "owner opening dispatch limit reached",
                     evidence={"dispatch_count": count},
                 ), None
+            if self._card is not None:
+                released = request.parameters.get("records", [request.action_id])
+                if type(released) is not list or not all(type(r) is str and r for r in released):
+                    return self._deny(
+                        action_id, "budget", "REJECTED", CheckResult.CONTRADICTED,
+                        "records_not_declared",
+                    ), None
+                admission = self._card.identity_admission
+                exceeded = self._charge(
+                    BudgetKey(
+                        admission["owner"], admission["module"], request.operation, request.target
+                    ),
+                    self._card.budgets[request.operation],
+                    released,
+                    len(encoded.encode("utf-8")),
+                    _now(),
+                )
+                if exceeded:
+                    return self._deny(
+                        action_id,
+                        "budget",
+                        "REJECTED",
+                        CheckResult.CONTRADICTED,
+                        "budget_exceeded",
+                        evidence={"window": exceeded[0], "measure": exceeded[1]},
+                    ), None
+            if self._records_releases:
+                self._append(
+                    "RELEASE_AUTHORIZED",
+                    {
+                        "branch_id": request.branch_id,
+                        "config_epoch": self._config_epoch,
+                        "operation": request.operation,
+                        "target": request.target,
+                        "card_hash": self._card.fingerprint() if self._card else None,
+                        "card_revision": self._card.revision if self._card else None,
+                        "fields": request.parameters.get("fields") if self._card else None,
+                    },
+                    action_id,
+                )
             self._conn.execute(
                 """INSERT INTO ge_counts VALUES (?, ?, ?, 1)
               ON CONFLICT(owner, operation, target) DO UPDATE SET dispatches=ge_counts.dispatches+1""",
