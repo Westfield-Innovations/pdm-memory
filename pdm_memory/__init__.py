@@ -38,7 +38,12 @@ from pdm_memory.cloud_ledgers import CloudLedgers
 from pdm_memory.consequence import ConsequenceLedger
 from pdm_memory.guarded_effects import (
     ActionReceipt,
+    BoundaryCard,
     BranchError,
+    BudgetExceeded,
+    BudgetKey,
+    BudgetRule,
+    CardInvalid,
     CheckResult,
     ConditionVerdict,
     ConfigurationError,
@@ -47,6 +52,7 @@ from pdm_memory.guarded_effects import (
     IdReuseError,
     LedgerIntegrityError,
     Opening,
+    Protection,
     RecoveryContext,
     ResourceLimitError,
 )
@@ -68,7 +74,12 @@ __version__ = "0.2.9"
 __all__ = [
     "ActionReceipt",
     "AlignmentReport",
+    "BoundaryCard",
     "BranchError",
+    "BudgetExceeded",
+    "BudgetKey",
+    "BudgetRule",
+    "CardInvalid",
     "CheckResult",
     "CloudLedgers",
     "Claim",
@@ -95,6 +106,7 @@ __all__ = [
     "NounProbeFilter",
     "Opening",
     "OwnerApproval",
+    "Protection",
     "RecoveryContext",
     "RelationshipChannelResolution",
     "ResourceLimitError",
