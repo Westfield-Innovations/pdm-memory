@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from io import StringIO
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,9 @@ def _write(tmp_path: Path, payload: Any) -> Path:
     return path
 
 
-@pytest.mark.parametrize("payload", [{"items": []}, {"signatures": {"a": 1}}, [], "x", 3])
+@pytest.mark.parametrize(
+    "payload", [{"items": []}, {"signatures": {"a": 1}}, [], "x", 3]
+)
 def test_an_unreadable_structure_raises(mem, tmp_path, payload):
     with pytest.raises(ValueError):
         mem.import_json(_write(tmp_path, payload))
@@ -107,7 +109,10 @@ def _corrected_twice() -> dict[str, Any]:
 
 
 def test_the_issue_fixture_gives_one_recovered_item(mem, tmp_path):
-    payload = {"count": 1, "memories": [{"id": "x", "text": "blue jar", "status": "current"}]}
+    payload = {
+        "count": 1,
+        "memories": [{"id": "x", "text": "blue jar", "status": "current"}],
+    }
     counts = mem.import_json(_write(tmp_path, payload))
     assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 0, 0)
     assert counts["format"] == "memories"
@@ -159,7 +164,12 @@ def test_website_fields_land_where_the_spec_says(mem, tmp_path):
 @pytest.mark.parametrize(
     "bad",
     [
-        {"id": "o", "text": "orphan", "status": "superseded", "superseded_by": "missing"},
+        {
+            "id": "o",
+            "text": "orphan",
+            "status": "superseded",
+            "superseded_by": "missing",
+        },
         {"id": "l1", "text": "loop", "status": "superseded", "superseded_by": "l1"},
         {"id": "f", "text": "gone", "status": "forgotten"},
         {"id": "b", "text": "   ", "status": "current"},
@@ -167,7 +177,10 @@ def test_website_fields_land_where_the_spec_says(mem, tmp_path):
     ],
 )
 def test_an_unusable_website_record_counts_as_failed(mem, tmp_path, bad):
-    payload = {"count": 2, "memories": [{"id": "ok", "text": "fine", "status": "current"}, bad]}
+    payload = {
+        "count": 2,
+        "memories": [{"id": "ok", "text": "fine", "status": "current"}, bad],
+    }
     counts = mem.import_json(_write(tmp_path, payload))
     assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 0, 1)
 
@@ -204,9 +217,10 @@ def test_a_dry_run_predicts_the_real_counts_and_writes_nothing(tmp_path, payload
             ],
         }
     path = _write(tmp_path, payload)
-    with Memory(store=str(tmp_path / "a.db"), user="u") as dry, Memory(
-        store=str(tmp_path / "b.db"), user="u"
-    ) as real:
+    with (
+        Memory(store=str(tmp_path / "a.db"), user="u") as dry,
+        Memory(store=str(tmp_path / "b.db"), user="u") as real,
+    ):
         predicted = dry.import_json(path, dry_run=True)
         actual = real.import_json(path)
         assert predicted == actual
