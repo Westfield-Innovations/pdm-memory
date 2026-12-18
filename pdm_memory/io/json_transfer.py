@@ -300,6 +300,7 @@ def import_signatures_json(
     pending_ids: set[str] = set()
     pending_hashes: set[str] = set()
 
+    id_in_use = getattr(storage, "id_in_use", None)
     txn = getattr(storage, "transaction", None)
     if dry_run:
         from contextlib import nullcontext
@@ -327,8 +328,14 @@ def import_signatures_json(
 
                     rec.id = str(uuid.uuid4())
 
+                active = rec.id in pending_ids or storage.get(rec.id, user=user) is not None
+                if not active and id_in_use is not None and id_in_use(rec.id):
+                    # Held by a forgotten memory or another user: the save would fail.
+                    errors += 1
+                    continue
+
                 if skip_duplicates:
-                    if rec.id in pending_ids or storage.get(rec.id, user=user) is not None:
+                    if active:
                         skipped += 1
                         continue
                     fact = rec.compressed_fact

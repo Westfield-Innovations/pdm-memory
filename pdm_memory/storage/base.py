@@ -70,6 +70,10 @@ class BaseStorage(ABC):
         """Retrieve a single active (non-deleted) signature by ID."""
         ...
 
+    def id_in_use(self, memory_id: str) -> bool:
+        """True if any row holds ``memory_id``, forgotten or another user's included."""
+        return False
+
     @abstractmethod
     def get_many(
         self,

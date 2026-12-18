@@ -394,6 +394,12 @@ class SQLiteDriver(BaseStorage):
         ).fetchone()
         return mapping_to_record(row) if row else None
 
+    def id_in_use(self, memory_id: str) -> bool:
+        row = self._conn().execute(
+            "SELECT 1 FROM pdm_signatures WHERE id = ? LIMIT 1", (memory_id,)
+        ).fetchone()
+        return row is not None
+
     def get_many(
         self,
         ids: builtins.list[str],

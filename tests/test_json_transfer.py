@@ -220,3 +220,29 @@ def test_an_unedited_website_download_accounts_for_every_record(mem):
     assert counts["saved"] + counts["skipped"] + counts["errors"] == total
     assert (counts["saved"], counts["skipped"], counts["errors"]) == (4, 2, 0)
     assert mem.count() == 4
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_an_id_held_by_a_forgotten_memory_counts_as_failed(tmp_path, dry_run):
+    path = _write(
+        tmp_path, {"count": 1, "signatures": [{"id": "kept", "compressed_fact": "x"}]}
+    )
+    with Memory(store=str(tmp_path / "t.db"), user="u") as mem:
+        mem.import_json(path)
+        assert mem.delete("kept")
+        counts = mem.import_json(path, dry_run=dry_run)
+        assert (counts["saved"], counts["skipped"], counts["errors"]) == (0, 0, 1)
+
+
+def test_an_id_held_by_another_user_counts_as_failed(tmp_path):
+    path = _write(
+        tmp_path, {"count": 1, "signatures": [{"id": "shared", "compressed_fact": "x"}]}
+    )
+    store = str(tmp_path / "t.db")
+    with Memory(store=store, user="first") as first:
+        first.import_json(path)
+    with Memory(store=store, user="second") as second:
+        predicted = second.import_json(path, dry_run=True)
+        actual = second.import_json(path)
+    assert predicted == actual
+    assert (actual["saved"], actual["errors"]) == (0, 1)
