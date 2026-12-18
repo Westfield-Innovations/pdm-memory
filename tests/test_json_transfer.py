@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -246,3 +247,34 @@ def test_an_id_held_by_another_user_counts_as_failed(tmp_path):
         actual = second.import_json(path)
     assert predicted == actual
     assert (actual["saved"], actual["errors"]) == (0, 1)
+
+
+def _cli(tmp_path: Path, *args: str) -> str:
+    from unittest.mock import patch
+
+    from pdm_memory.tools.cli import main
+
+    store = str(tmp_path / "cli.db")
+    out = StringIO()
+    argv = ["pdm-cli", "--user", "u", "--store", store, "import", *args]
+    with patch("sys.argv", argv), patch("sys.stdout", out):
+        main()
+    return out.getvalue()
+
+
+def test_the_cli_dry_run_reports_and_writes_nothing(tmp_path):
+    path = _write(tmp_path, _corrected_twice())
+    printed = _cli(tmp_path, str(path), "--dry-run")
+    assert "Dry run" in printed and "saved=1 skipped=2 errors=0" in printed
+    assert "format=memories" in printed
+    assert "Not in this file: p_magnitude, t_persistence" in printed
+    with Memory(store=str(tmp_path / "cli.db"), user="u") as mem:
+        assert mem.count() == 0
+
+
+def test_the_cli_turns_an_unreadable_file_into_one_line(tmp_path, capsys):
+    path = _write(tmp_path, {"items": []})
+    with pytest.raises(SystemExit) as exit_info:
+        _cli(tmp_path, str(path))
+    assert exit_info.value.code == 1
+    assert "Import failed:" in capsys.readouterr().err
