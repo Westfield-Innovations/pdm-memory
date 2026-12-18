@@ -144,22 +144,48 @@ def export_signatures_json(
     return len(records)
 
 
+_FORMAT_KEYS = ("signatures", "records", "memories")
+
+
+def _detect_items(raw: Any) -> tuple[str, list[Any]]:
+    """Name the file's format and return its record list, or raise ValueError."""
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"import file must be a JSON object with one of {list(_FORMAT_KEYS)}; "
+            f"found {type(raw).__name__}"
+        )
+    key = next((k for k in _FORMAT_KEYS if k in raw), None)
+    if key is None:
+        raise ValueError(
+            f"import file has none of the expected keys {list(_FORMAT_KEYS)}; "
+            f"found keys {sorted(raw)}"
+        )
+    items = raw[key]
+    if not isinstance(items, list):
+        raise ValueError(f"'{key}' must be a list; found {type(items).__name__}")
+    if "count" in raw:
+        count = raw["count"]
+        if isinstance(count, bool) or not isinstance(count, int) or count != len(items):
+            raise ValueError(
+                f"'count' is {count!r} but '{key}' holds {len(items)} records"
+            )
+    return key, items
+
+
 def import_signatures_json(
     storage: BaseStorage,
     path: str | Path,
     *,
     user: str = "default",
     skip_duplicates: bool = True,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """
     Import signatures from a JSON export file.
 
     When ``skip_duplicates`` is True, skips rows whose id or fact hash already exist.
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    items: list[dict[str, Any]] = raw.get("signatures") or raw.get("records") or []
-    if not isinstance(items, list):
-        raise ValueError("JSON must contain a 'signatures' array")  # noqa: TRY004
+    fmt, items = _detect_items(raw)
 
     saved = 0
     skipped = 0
@@ -206,4 +232,8 @@ def import_signatures_json(
             except Exception:
                 errors += 1
 
-    return {"saved": saved, "skipped": skipped, "errors": errors}
+    if saved + skipped + errors != len(items):
+        raise ValueError(
+            f"import accounted for {saved + skipped + errors} of {len(items)} records"
+        )
+    return {"saved": saved, "skipped": skipped, "errors": errors, "format": fmt}

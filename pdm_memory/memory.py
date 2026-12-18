@@ -630,7 +630,7 @@ class Memory:
         path: str | Path,
         *,
         skip_duplicates: bool = True,
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
         """Import signatures from JSON export. Returns saved/skipped/errors counts."""
         from pdm_memory.io.json_transfer import import_signatures_json
 
