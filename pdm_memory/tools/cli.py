@@ -186,11 +186,23 @@ def cmd_import(args: argparse.Namespace) -> None:
     from pdm_memory import Memory
 
     with Memory(store=args.store, user=_require_user(args)) as mem:
-        counts = mem.import_json(args.path, skip_duplicates=not args.allow_duplicates)
+        try:
+            counts = mem.import_json(
+                args.path,
+                skip_duplicates=not args.allow_duplicates,
+                dry_run=args.dry_run,
+            )
+        except (OSError, ValueError) as e:
+            print(f"Import failed: {e}", file=sys.stderr)
+            sys.exit(1)
+    heading = "Dry run, nothing written" if args.dry_run else "Import complete"
     print(
-        f"Import complete: saved={counts['saved']} "
-        f"skipped={counts['skipped']} errors={counts['errors']}"
+        f"{heading}: saved={counts['saved']} "
+        f"skipped={counts['skipped']} errors={counts['errors']} "
+        f"format={counts['format']}"
     )
+    if counts.get("not_carried"):
+        print(f"Not in this file: {', '.join(counts['not_carried'])}")
 
 
 def cmd_detect_torsion(args: argparse.Namespace) -> None:
@@ -420,6 +432,11 @@ def main() -> None:
         "--allow-duplicates",
         action="store_true",
         help="Import even when id/hash already exists (may fail on id clash)",
+    )
+    p_import.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what an import would do without writing anything",
     )
     p_import.set_defaults(func=cmd_import)
 
