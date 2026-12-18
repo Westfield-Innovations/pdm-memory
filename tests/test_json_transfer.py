@@ -188,3 +188,26 @@ def test_importing_the_same_download_twice_saves_nothing_new(mem, tmp_path):
     mem.import_json(path)
     counts = mem.import_json(path)
     assert (counts["saved"], counts["skipped"], counts["errors"]) == (0, 3, 0)
+
+
+@pytest.mark.parametrize("payload_name", ["corrected_twice", "sdk_with_duplicate_text"])
+def test_a_dry_run_predicts_the_real_counts_and_writes_nothing(tmp_path, payload_name):
+    if payload_name == "corrected_twice":
+        payload = _corrected_twice()
+    else:
+        payload = {
+            "count": 2,
+            "signatures": [
+                {"id": "d1", "compressed_fact": "same words"},
+                {"id": "d2", "compressed_fact": "same words"},
+            ],
+        }
+    path = _write(tmp_path, payload)
+    with Memory(store=str(tmp_path / "a.db"), user="u") as dry, Memory(
+        store=str(tmp_path / "b.db"), user="u"
+    ) as real:
+        predicted = dry.import_json(path, dry_run=True)
+        actual = real.import_json(path)
+        assert predicted == actual
+        assert dry.count() == 0
+        assert real.count() == 1

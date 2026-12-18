@@ -280,11 +280,13 @@ def import_signatures_json(
     *,
     user: str = "default",
     skip_duplicates: bool = True,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """
     Import signatures from a JSON export file.
 
     When ``skip_duplicates`` is True, skips rows whose id or fact hash already exist.
+    When ``dry_run`` is True nothing is written; the counts are what a real run gives.
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     fmt, raw_items = _detect_items(raw)
@@ -295,8 +297,15 @@ def import_signatures_json(
     if fmt == "memories":
         items, skipped, errors = _website_items(raw_items)
 
+    pending_ids: set[str] = set()
+    pending_hashes: set[str] = set()
+
     txn = getattr(storage, "transaction", None)
-    if callable(txn):
+    if dry_run:
+        from contextlib import nullcontext
+
+        ctx = nullcontext()
+    elif callable(txn):
         ctx = txn()
     else:
         from contextlib import nullcontext
@@ -319,7 +328,7 @@ def import_signatures_json(
                     rec.id = str(uuid.uuid4())
 
                 if skip_duplicates:
-                    if storage.get(rec.id, user=user) is not None:
+                    if rec.id in pending_ids or storage.get(rec.id, user=user) is not None:
                         skipped += 1
                         continue
                     fact = rec.compressed_fact
@@ -327,11 +336,18 @@ def import_signatures_json(
                         text_hash = fact[6:-1]
                     else:
                         text_hash = hash_fact_text(fact.strip()[:500])
-                    if storage.find_by_hash(text_hash, user=user) is not None:
+                    if (
+                        text_hash in pending_hashes
+                        or storage.find_by_hash(text_hash, user=user) is not None
+                    ):
                         skipped += 1
                         continue
+                    if dry_run:
+                        pending_ids.add(rec.id)
+                        pending_hashes.add(text_hash)
 
-                storage.save(rec)
+                if not dry_run:
+                    storage.save(rec)
                 saved += 1
             except Exception:
                 errors += 1

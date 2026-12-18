@@ -630,8 +630,12 @@ class Memory:
         path: str | Path,
         *,
         skip_duplicates: bool = True,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Import signatures from JSON export. Returns saved/skipped/errors counts."""
+        """Import signatures from JSON export. Returns saved/skipped/errors counts.
+
+        With ``dry_run=True`` nothing is written; the counts are what a real run gives.
+        """
         from pdm_memory.io.json_transfer import import_signatures_json
 
         counts = import_signatures_json(
@@ -639,8 +643,12 @@ class Memory:
             path,
             user=self._user,
             skip_duplicates=skip_duplicates,
+            dry_run=dry_run,
         )
-        logger.info("[PDM] import_json ← %s %s", path, counts)
+        if dry_run:
+            logger.info("[PDM] import_json dry run ← %s %s", path, counts)
+        else:
+            logger.info("[PDM] import_json ← %s %s", path, counts)
         return counts
 
     def get(self, memory_id: str) -> MemoryHit | None:
