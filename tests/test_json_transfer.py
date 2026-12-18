@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pdm_memory import Memory
+from pdm_memory.io.json_transfer import WEBSITE_NOT_CARRIED
 
 
 @pytest.fixture
@@ -68,3 +70,121 @@ def test_an_sdk_export_imports_as_before(tmp_path):
 def test_a_records_file_without_count_imports(mem, tmp_path):
     counts = mem.import_json(_write(tmp_path, {"records": [{"text": "old file"}]}))
     assert (counts["saved"], counts["format"]) == (1, "records")
+
+
+def _corrected_twice() -> dict[str, Any]:
+    return {
+        "count": 3,
+        "memories": [
+            {
+                "id": "r3",
+                "text": "third",
+                "status": "current",
+                "revision": 3,
+                "supersedes": "r2",
+                "recorded_at": "2026-03-01T00:00:00+00:00",
+            },
+            {
+                "id": "r1",
+                "text": "first",
+                "status": "superseded",
+                "revision": 1,
+                "superseded_by": "r2",
+                "recorded_at": "2026-01-01T00:00:00+00:00",
+            },
+            {
+                "id": "r2",
+                "text": "second",
+                "status": "superseded",
+                "revision": 2,
+                "supersedes": "r1",
+                "superseded_by": "r3",
+                "recorded_at": "2026-02-01T00:00:00+00:00",
+            },
+        ],
+    }
+
+
+def test_the_issue_fixture_gives_one_recovered_item(mem, tmp_path):
+    payload = {"count": 1, "memories": [{"id": "x", "text": "blue jar", "status": "current"}]}
+    counts = mem.import_json(_write(tmp_path, payload))
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 0, 0)
+    assert counts["format"] == "memories"
+    assert counts["not_carried"] == list(WEBSITE_NOT_CARRIED)
+    assert mem.get("x").text == "blue jar"
+
+
+def test_a_memory_corrected_twice_comes_back_once_with_its_history(mem, tmp_path):
+    counts = mem.import_json(_write(tmp_path, _corrected_twice()))
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 2, 0)
+    assert mem.count() == 1
+    rec = mem._storage.get("r3", user="u")
+    assert [h["id"] for h in rec.metadata["history"]] == ["r1", "r2"]
+    assert rec.metadata["supersedes"] == "r2" and rec.metadata["revision"] == 3
+
+
+def test_website_fields_land_where_the_spec_says(mem, tmp_path):
+    record = {
+        "id": "w1",
+        "text": "everything set",
+        "status": "current",
+        "drawer": "health",
+        "source": "website",
+        "event_time": "2026-04-01T10:00:00+00:00",
+        "recorded_at": "2026-04-02T10:00:00+00:00",
+        "collection_id": "c-1",
+        "collection": "Work",
+        "source_reference": "https://example.com/doc",
+        "connection_id": "conn-1",
+        "rests_on": ["p1", "p2"],
+        "supersedes": None,
+        "revision": 1,
+    }
+    mem.import_json(_write(tmp_path, {"count": 1, "memories": [record]}))
+    rec = mem._storage.get("w1", user="u")
+    assert rec.compressed_fact == "everything set"
+    assert rec.drawer_domain == "health"
+    assert rec.source == "website"
+    assert rec.event_time == datetime(2026, 4, 1, 10, tzinfo=timezone.utc)
+    assert rec.created_at == datetime(2026, 4, 2, 10, tzinfo=timezone.utc)
+    assert rec.metadata["collection_id"] == "c-1"
+    assert rec.metadata["collection"] == "Work"
+    assert rec.metadata["source_reference"] == "https://example.com/doc"
+    assert rec.metadata["connection_id"] == "conn-1"
+    assert rec.metadata["rests_on"] == ["p1", "p2"]
+    assert rec.metadata["revision"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"id": "o", "text": "orphan", "status": "superseded", "superseded_by": "missing"},
+        {"id": "l1", "text": "loop", "status": "superseded", "superseded_by": "l1"},
+        {"id": "f", "text": "gone", "status": "forgotten"},
+        {"id": "b", "text": "   ", "status": "current"},
+        "not an object",
+    ],
+)
+def test_an_unusable_website_record_counts_as_failed(mem, tmp_path, bad):
+    payload = {"count": 2, "memories": [{"id": "ok", "text": "fine", "status": "current"}, bad]}
+    counts = mem.import_json(_write(tmp_path, payload))
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 0, 1)
+
+
+def test_a_two_record_loop_counts_both_as_failed(mem, tmp_path):
+    payload = {
+        "count": 2,
+        "memories": [
+            {"id": "a", "text": "a", "status": "superseded", "superseded_by": "b"},
+            {"id": "b", "text": "b", "status": "superseded", "superseded_by": "a"},
+        ],
+    }
+    counts = mem.import_json(_write(tmp_path, payload))
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (0, 0, 2)
+
+
+def test_importing_the_same_download_twice_saves_nothing_new(mem, tmp_path):
+    path = _write(tmp_path, _corrected_twice())
+    mem.import_json(path)
+    counts = mem.import_json(path)
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (0, 3, 0)

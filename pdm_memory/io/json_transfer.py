@@ -172,6 +172,108 @@ def _detect_items(raw: Any) -> tuple[str, list[Any]]:
     return key, items
 
 
+WEBSITE_NOT_CARRIED = (
+    "p_magnitude",
+    "t_persistence",
+    "intent_tags",
+    "validation_prediction_total",
+    "validation_prediction_correct",
+    "verdict",
+)
+
+_WEBSITE_FIELDS = {
+    "id": "id",
+    "drawer": "drawer_domain",
+    "source": "source",
+    "event_time": "event_time",
+    "recorded_at": "created_at",
+}
+_WEBSITE_METADATA = (
+    "collection_id",
+    "collection",
+    "source_reference",
+    "connection_id",
+    "rests_on",
+    "supersedes",
+    "revision",
+)
+
+
+def _has_text(item: Any) -> bool:
+    return isinstance(item, dict) and bool(str(item.get("text") or "").strip())
+
+
+def _revision_key(entry: dict[str, Any]) -> int:
+    revision = entry.get("revision")
+    return revision if isinstance(revision, int) and not isinstance(revision, bool) else 0
+
+
+def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], int, int]:
+    """Convert website records to SDK-shaped dicts, folding earlier revisions.
+
+    Returns ``(sdk_items, skipped, errors)``. Current records become SDK items;
+    superseded ones are skipped after being added to their current record's
+    ``metadata["history"]``; anything unusable counts as an error.
+    """
+    by_id: dict[str, Any] = {
+        str(i["id"]): i for i in items if isinstance(i, dict) and i.get("id")
+    }
+    converted: dict[int, dict[str, Any]] = {}
+    for index, item in enumerate(items):
+        if not (_has_text(item) and item.get("status") == "current"):
+            continue
+        out: dict[str, Any] = {"compressed_fact": str(item["text"]).strip()}
+        for src, dst in _WEBSITE_FIELDS.items():
+            if item.get(src) is not None:
+                out[dst] = item[src]
+        out["metadata"] = {k: item[k] for k in _WEBSITE_METADATA if item.get(k) is not None}
+        converted[index] = out
+    current_index = {
+        str(items[i]["id"]): i for i in converted if items[i].get("id")
+    }
+
+    skipped = 0
+    errors = 0
+    for item in items:
+        if isinstance(item, dict) and item.get("status") == "current":
+            if not _has_text(item):
+                errors += 1
+            continue
+        if not (_has_text(item) and item.get("status") == "superseded"):
+            errors += 1
+            continue
+        seen = {str(item.get("id") or "")}
+        target = item.get("superseded_by")
+        owner: int | None = None
+        while target is not None and str(target) not in seen:
+            seen.add(str(target))
+            if str(target) in current_index:
+                owner = current_index[str(target)]
+                break
+            step = by_id.get(str(target))
+            if not (_has_text(step) and step.get("status") == "superseded"):
+                break
+            target = step.get("superseded_by")
+        if owner is None:
+            errors += 1
+            continue
+        converted[owner]["metadata"].setdefault("history", []).append(
+            {
+                "id": item.get("id"),
+                "text": str(item["text"]).strip(),
+                "revision": item.get("revision"),
+                "recorded_at": item.get("recorded_at"),
+            }
+        )
+        skipped += 1
+
+    for out in converted.values():
+        history = out["metadata"].get("history")
+        if history:
+            history.sort(key=_revision_key)
+    return [converted[i] for i in sorted(converted)], skipped, errors
+
+
 def import_signatures_json(
     storage: BaseStorage,
     path: str | Path,
@@ -185,11 +287,13 @@ def import_signatures_json(
     When ``skip_duplicates`` is True, skips rows whose id or fact hash already exist.
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    fmt, items = _detect_items(raw)
-
+    fmt, raw_items = _detect_items(raw)
+    items: list[Any] = raw_items
     saved = 0
     skipped = 0
     errors = 0
+    if fmt == "memories":
+        items, skipped, errors = _website_items(raw_items)
 
     txn = getattr(storage, "transaction", None)
     if callable(txn):
@@ -232,8 +336,16 @@ def import_signatures_json(
             except Exception:
                 errors += 1
 
-    if saved + skipped + errors != len(items):
+    if saved + skipped + errors != len(raw_items):
         raise ValueError(
-            f"import accounted for {saved + skipped + errors} of {len(items)} records"
+            f"import accounted for {saved + skipped + errors} of {len(raw_items)} records"
         )
-    return {"saved": saved, "skipped": skipped, "errors": errors, "format": fmt}
+    result: dict[str, Any] = {
+        "saved": saved,
+        "skipped": skipped,
+        "errors": errors,
+        "format": fmt,
+    }
+    if fmt == "memories":
+        result["not_carried"] = list(WEBSITE_NOT_CARRIED)
+    return result
