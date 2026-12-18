@@ -211,3 +211,12 @@ def test_a_dry_run_predicts_the_real_counts_and_writes_nothing(tmp_path, payload
         assert predicted == actual
         assert dry.count() == 0
         assert real.count() == 1
+
+
+def test_an_unedited_website_download_accounts_for_every_record(mem):
+    path = Path(__file__).parent / "fixtures" / "website_download.json"
+    total = len(json.loads(path.read_text())["memories"])
+    counts = mem.import_json(path)
+    assert counts["saved"] + counts["skipped"] + counts["errors"] == total
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (4, 2, 0)
+    assert mem.count() == 4
