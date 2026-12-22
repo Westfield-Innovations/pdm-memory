@@ -554,3 +554,29 @@ def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
     with pytest.raises(DiskFullError):
         open_store(store_folder, KEY)
     assert contents(store_folder) == before
+
+
+def test_an_opening_during_an_update_stops_the_update(store_folder, monkeypatch):
+    def opened_meanwhile(database, version):
+        connection = portable.open_connection(
+            database, portable.derive_database_key(KEY, read_store_id(database.parent)), mode="rw"
+        )
+        connection.execute("UPDATE pdm_store_meta SET value = '9' WHERE name = 'open_count'")
+        connection.commit()
+        connection.close()
+
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "_keep_a_copy", opened_meanwhile)
+    with pytest.raises(StoreInUseError):
+        open_store(store_folder, KEY)
+    assert schema_version(store_folder) == 1
+
+
+def test_closing_the_memory_of_a_block_does_not_close_the_store(store):
+    with store.use(personal(store)) as memory:
+        memory.save("saved before close", tags=TAGS)
+        memory.close()
+        with memory:
+            memory.save("saved after close", tags=TAGS)
+    with store.use(personal(store)) as memory:
+        assert memory.count() == 2

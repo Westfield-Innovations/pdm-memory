@@ -393,6 +393,11 @@ def _stored_collection(row: tuple[str, str, str]) -> StoreCollection:
     return StoreCollection(row[0], row[1], datetime.fromisoformat(row[2]))
 
 
+class _BlockMemory(Memory):
+    def close(self) -> None:
+        """The connection is the store's: PortableStore.close() releases it."""
+
+
 class PortableStore:
     """An open store. Leaving it as a context manager closes it."""
 
@@ -457,7 +462,7 @@ class PortableStore:
             try:
                 with self.driver.transaction():
                     self._require(collection_id)
-                    yield Memory(storage=self.driver, user=collection_id)
+                    yield _BlockMemory(storage=self.driver, user=collection_id)
             finally:
                 self._holder = None
 
