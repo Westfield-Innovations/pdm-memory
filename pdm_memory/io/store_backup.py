@@ -356,6 +356,14 @@ class _Selection:
         if not record.is_deleted and successor:
             self._count("outside_references")
 
+        extra = kept.get("extra") or {}
+        key = record.idempotency_key or None
+        if key and record.is_deleted:
+            # Only the latest revision may have a key, so an earlier one's travels in ``extra``.
+            own = extra.get("pdm-memory")
+            extra = {**extra, "pdm-memory": {**(own or {}), "idempotency_key": key}}
+            key = None
+
         data.update(
             status="superseded" if record.is_deleted else "current",
             revision=numbered or revision,
@@ -363,14 +371,14 @@ class _Selection:
             supersedes=previous or None,
             valid_from=kept.get("valid_from"),
             valid_to=kept.get("valid_to"),
-            extra=kept.get("extra") or {},
+            extra=extra,
             source_event_id=self._reference(
                 collection, "source_event", _column(row, "source_event_id")
             ),
             primary_entity_id=self._reference(
                 collection, "entity", _column(row, "primary_entity_id")
             ),
-            idempotency_key=record.idempotency_key,
+            idempotency_key=key,
             text_sha256=None,
         )
         text_hash = row["compressed_fact_hash"]

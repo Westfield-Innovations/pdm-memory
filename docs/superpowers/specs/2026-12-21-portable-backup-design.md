@@ -150,9 +150,11 @@ A key in **bold** is required. Another key may be left out and then has the valu
 | `supersedes` | the previous revision's id, if that revision is in the file |
 | `valid_from`, `valid_to` | when the fact held |
 | `source_event_id`, `primary_entity_id` | ids in the same collection |
-| `idempotency_key` | as stored |
+| `idempotency_key` | a non-empty string on the latest revision only; else null |
 | `extra` ({}) | object, keyed by producer name, for state only that producer understands |
 | `source` ("manual"), `t_persistence` (30.0), `phase_privilege` (1.0), `effective_spike`, `intent_tags` ([]), `question_regime` ("neutral"), `domain` ("insight"), `retrieval_count` (0), `last_retrieved`, `validation_prediction_total` (0), `validation_prediction_correct` (0), `decay_rate` (0.9), `t_deadline`, `t_event_at`, `urgency_rate` (2.0), `metadata` ({}), `validation_status` ("UNVALIDATED"), `direction` (""), `outcome_source` (""), `due`, `watch_window` (days), `outcome` (""), `verdict` (""), `event_time`, `report_time` | as in `record_to_dict` |
+
+A writer sends null, never `""`, for a missing idempotency key, and only the latest revision of a chain may carry one. A local store's earlier revision that has a key is written with null, and the key travels in `extra["pdm-memory"]["idempotency_key"]`.
 
 `metadata` may not hold `connection_id`, `revision`, `supersedes`, `superseded_by` or `_pdm_backup`: the first must not leave, the others have their own keys. `write_backup` refuses them.
 
@@ -162,6 +164,36 @@ A key in **bold** is required. Another key may be left out and then has the valu
 - A memory whose drawer has no `drawer` row is valid; the drawer is made without a description.
 - Every `id` is unique in the whole file for its type, even across collections, because a restore may put them all in one database.
 - A link is identified by collection, both ids and kind; a coverage gap by all its values and the collection.
+
+### What a store holds only once
+
+A file that breaks one of these cannot be restored, so it is `invalid` when written and when verified. Each rule is within one collection:
+
+| rows | only once |
+|---|---|
+| `memory` | `idempotency_key`, when not null |
+| `source_event` | `content_hash` |
+| `entity` | normalised name with `disambiguator`, and normalised name with `origin_field_id`, dissolved entities included |
+| `mention` | `source_event_id`, `signature_id` and `surface_form`, an empty id counting as a value |
+| `field_membership` with no `valid_to` | `entity_id`, `field_id`, `role` |
+| `memory_field` with no `valid_to` | `signature_id`, `field_id` |
+| `relationship` with no `valid_to` | `source_entity_id`, `target_entity_id`, `relationship_type` |
+
+A name is normalised by `pdm_memory.storage.events.normalize_surface` (runs of white space become one space, then case folding). A `field_id` is compared without surrounding white space.
+
+### Values a store accepts
+
+| key | values |
+|---|---|
+| `state` of a `field_membership` or `relationship` | `pdm_memory.storage.fields.MEMBERSHIP_STATES` |
+| `derived_by` of a membership, memory field or relationship | `pdm_memory.storage.fields.DERIVATIONS` |
+| `field_id` of a membership or memory field | matches `pdm_memory.storage.fields.FIELD_ID_PATTERN` |
+| `resolution` of a mention | `pdm_memory.storage.events.RESOLUTION_METHODS` |
+| `directionality` | `directed` or `symmetric` |
+| `relationship_type` | not blank |
+| a relationship's two entities | different |
+| any whole number | from -2^63 to 2^63 - 1 |
+| any time | has an offset under 24 hours, and is still within years 1 to 9999 in UTC |
 
 ### Last line: end
 
@@ -246,6 +278,7 @@ The exception is a store made with `store_raw=False`. Its rows hold `[HASH:...]`
 | header first, end line last, known version and types | a file that is not a PDM backup, or a newer one |
 | counts read equal counts stated | records lost by the producer |
 | ids unique per type; every reference points to a carried row of the same collection | broken links |
+| what a store holds only once, and the values it accepts | a file that would verify but not restore |
 | each earlier revision points to a later one with a higher number, and no two to the same one | broken history: loops, forks, no latest |
 
 No separate file checksum: the authenticated chunks already cover every byte, and a second hash would find nothing more.
@@ -471,7 +504,8 @@ To make a backup:
 3. `memory` and `drawer` are the minimum. `link` is needed for the same validation flags, and `source_event` for the origin. Other types are optional, but anything the owner has that is not written must be counted in `omitted`, under a name of the producer's choice.
 4. Write each memory under its own id. If an event or entity is used by two collections, write it once in each and give each copy its own id: apply `remap_record(record, namespace, only={"source_event"})` (or `{"source_event", "entity"}`) to every record of that collection, with a namespace per collection. Memory ids stay as they are.
 5. State the SDK has no field for goes in `extra[<producer>]`. Ids inside it are not remapped or checked.
-6. Run `verify_backup` on the stored file and compare manifests before offering it.
+6. Follow "What a store holds only once" and "Values a store accepts". `write_backup` refuses a file that breaks them, so the server maps its own values first: a missing idempotency key is null, never `""`; an earlier revision's key is null; two rows that would be one row in a store are merged, and the merge is counted in `omitted`.
+7. Run `verify_backup` on the stored file and compare manifests before offering it.
 
 To restore:
 

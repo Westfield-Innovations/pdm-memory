@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -268,12 +269,20 @@ def test_the_result_is_one_file(tmp_path):
 
 
 def test_a_row_the_store_refuses_is_invalid(tmp_path):
-    file = file_of(tmp_path / "f.pdmbackup", [build.entity("p"), build.entity("q"),
-                   build.relationship("r", "p", "q", state="sometimes")])
+    class Refusing(EventfulSQLiteDriver):
+        """A store with a rule of its own, which the file cannot know."""
+
+        def _run(self, statement, values=()):
+            if "pdm_entities" in statement:
+                raise sqlite3.IntegrityError("refused")
+            return super()._run(statement, values)
+
+    file = file_of(tmp_path / "f.pdmbackup", [build.entity("p"),
+                   build.memory("m", primary_entity_id="p")])
     folder = tmp_path / "out"
     folder.mkdir()
     with pytest.raises(InvalidBackupError):
-        prepare_restore(file, SECRET, folder / "new.db")
+        prepare_restore(file, SECRET, folder / "new.db", store_factory=Refusing)
     assert list(folder.iterdir()) == []
 
 

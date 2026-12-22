@@ -15,10 +15,18 @@ import json
 import math
 import sqlite3
 from collections.abc import Sequence
+from datetime import timezone
 from typing import Any
 
 from pdm_memory.io.backup_errors import InvalidBackupError, UnsupportedBackupError
 from pdm_memory.storage.event_hash import _ISO_PATTERN, _parse_iso
+from pdm_memory.storage.events import EntityMentionRecord, normalize_surface
+from pdm_memory.storage.fields import (
+    FieldMembershipRecord,
+    RelationshipRecord,
+    SignatureFieldMembershipRecord,
+    normalize_field_id,
+)
 
 RECORD_TYPES: tuple[str, ...] = (
     "drawer",
@@ -190,6 +198,14 @@ _SPEC: dict[str, dict[str, tuple[Any, bool, Any]]] = {
     "coverage_gap": {"source": _req("text"), "gap_from": _req("time"), "gap_to": _req("time")},
 }
 
+# The store's own row types: making one applies the vocabulary rules a restore meets.
+_STORE_ROWS: dict[str, type] = {
+    "mention": EntityMentionRecord,
+    "field_membership": FieldMembershipRecord,
+    "memory_field": SignatureFieldMembershipRecord,
+    "relationship": RelationshipRecord,
+}
+
 # Which key of each record type names a row of which type.
 REFERENCES: dict[str, dict[str, str]] = {
     "entity": {"merged_into": "entity"},
@@ -232,7 +248,14 @@ def _is_time(value: str) -> bool:
     match = _ISO_PATTERN.match(value)
     if match is None or not (match.group("offset") or match.group("boffset")):
         return False
-    return _parse_iso(value) is not None
+    parsed = _parse_iso(value)
+    if parsed is None:
+        return False
+    try:
+        parsed.astimezone(timezone.utc)  # a store keeps some times in UTC
+    except OverflowError:
+        return False
+    return True
 
 
 def _fits(kind: Any, value: Any) -> bool:
@@ -250,14 +273,9 @@ def _fits(kind: Any, value: Any) -> bool:
         return isinstance(value, dict)
     if isinstance(value, bool):
         return False
-    if kind == "integer":
-        return isinstance(value, int) and -(2**63) <= value < 2**63
-    if not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(float(value))
-    except OverflowError:
-        return False
+    if isinstance(value, int):  # a store holds no larger whole number
+        return -(2**63) <= value < 2**63
+    return kind == "number" and isinstance(value, float) and math.isfinite(value)
 
 
 def _filled(record_type: str, data: Any) -> dict[str, Any]:
@@ -287,8 +305,53 @@ def _check_memory(data: dict[str, Any]) -> None:
         raise InvalidBackupError("Only a superseded memory, and each one, names its successor.")
     if data["revision"] < 1:
         raise InvalidBackupError("A memory record has a bad 'revision'.")
+    key = data["idempotency_key"]
+    if key == "":
+        raise InvalidBackupError("A memory with no idempotency key has null, not an empty one.")
+    if key is not None and data["status"] == "superseded":
+        raise InvalidBackupError("Only the latest revision may have an idempotency key.")
     if any(key in data["metadata"] for key in RESERVED_METADATA):
         raise InvalidBackupError("Memory metadata uses a key that is reserved.")
+
+
+def _check_store_row(record_type: str, data: dict[str, Any]) -> None:
+    if record_type not in _STORE_ROWS:
+        return
+    try:
+        _STORE_ROWS[record_type](**data)
+    except ValueError:  # its message may quote a value, so it is not kept
+        raise InvalidBackupError(
+            f"A {record_type} record has a value a store does not accept."
+        ) from None
+
+
+def _unique_keys(record_type: str, data: dict[str, Any]) -> list[tuple[str, ...]]:
+    """What a store holds only once in each collection, each as (rule, values...)."""
+    if record_type == "memory":
+        key = data["idempotency_key"]
+        return [] if key is None else [("idempotency_key", key)]
+    if record_type == "source_event":
+        return [("content_hash", data["content_hash"])]
+    if record_type == "entity":
+        name = normalize_surface(data["canonical_name"])
+        return [
+            ("disambiguator", name, data["disambiguator"]),
+            ("origin", name, data["origin_field_id"]),
+        ]
+    if record_type == "mention":
+        return [("mention", data["source_event_id"], data["signature_id"], data["surface_form"])]
+    if data.get("valid_to") is not None:  # closed rows may repeat
+        return []
+    if record_type == "field_membership":
+        field_id = normalize_field_id(data["field_id"])
+        return [("open_membership", data["entity_id"], field_id, data["role"])]
+    if record_type == "memory_field":
+        field_id = normalize_field_id(data["field_id"])
+        return [("open_memory_field", data["signature_id"], field_id)]
+    if record_type == "relationship":
+        keys = ("source_entity_id", "target_entity_id", "relationship_type")
+        return [("open_relationship", *(data[key] for key in keys))]
+    return []
 
 
 def metadata_references(metadata: dict[str, Any]) -> list[str]:
@@ -331,6 +394,7 @@ class RecordChecker:
         full = _filled(record_type, data)
         if record_type == "memory":
             _check_memory(full)
+        _check_store_row(record_type, full)
         self._remember(record_type, collection, full)
 
         name = record_type
@@ -347,6 +411,9 @@ class RecordChecker:
             identity = data["id"]
         own = id_digest(record_type, identity)
         self._rows.append((record_type, own, collection, data.get("revision")))
+        for rule, *values in _unique_keys(record_type, data):
+            once = id_digest(rule, json.dumps([collection, *values]))
+            self._rows.append((f"={rule}", once, collection, None))
         for key, target in REFERENCES.get(record_type, {}).items():
             if data[key]:
                 kind = {"superseded_by": "next", "supersedes": "prev"}.get(key, "ref")

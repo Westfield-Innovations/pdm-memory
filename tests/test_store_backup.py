@@ -17,6 +17,7 @@ from pdm_memory.io.backup import (
     open_backup,
     verify_backup,
 )
+from pdm_memory.io.restore import prepare_restore
 from pdm_memory.io.store_backup import backup_store
 from pdm_memory.storage.cloud_driver import CloudDriver
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
@@ -336,3 +337,24 @@ def test_a_cloud_or_custom_store_is_refused(tmp_path):
                 collections=[BackupCollection("u", "u")],
             )
     assert list(tmp_path.iterdir()) == []
+
+
+def test_an_earlier_revisions_key_is_kept_without_breaking_the_rule(mem, tmp_path):
+    link_revisions(mem, "a", "b", texts=["old one", "newest"])
+    mem.save("no key to speak of", tags=TAGS, idempotency_key="")
+    conn = mem._storage._conn()
+    conn.execute("UPDATE pdm_signatures SET idempotency_key = 'first-key' WHERE id = 'a'")
+    conn.execute("UPDATE pdm_signatures SET idempotency_key = 'last-key' WHERE id = 'b'")
+    conn.commit()
+    written = backup(mem, tmp_path)
+    found = memories(written)
+    assert found["a"]["idempotency_key"] is None
+    assert found["a"]["extra"] == {"pdm-memory": {"idempotency_key": "first-key"}}
+    assert found["b"]["idempotency_key"] == "last-key"
+    assert [data["idempotency_key"] for data in found.values()].count("") == 0
+
+    with prepare_restore(written, SECRET, tmp_path / "copy.db") as prepared:
+        prepared.commit()
+    with Memory(str(tmp_path / "copy.db"), user="u") as copy:
+        again = memories(backup(copy, tmp_path, "again.pdmbackup"))
+    assert again == found
