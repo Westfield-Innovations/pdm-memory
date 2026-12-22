@@ -326,20 +326,33 @@ def cmd_ui(args: argparse.Namespace) -> None:
     )
 
 
+def _printable(value: object) -> str:
+    """Text from a backup file, as something a terminal shows and does not obey."""
+    return "".join(char for char in str(value) if char.isprintable())
+
+
 def _fail(message: object) -> None:
-    print(f"Error: {message}", file=sys.stderr)
+    print(f"Error: {_printable(message)}", file=sys.stderr)
     sys.exit(1)
 
 
+def _print_secret(secret: str) -> None:
+    print(f"Recovery secret: {secret}")
+    print("Write this down. Without it nobody can open this backup.")
+
+
 def cmd_backup(args: argparse.Namespace) -> None:
+    import os
+    import sqlite3
     from pathlib import Path
 
     from pdm_memory import Memory
-    from pdm_memory.io.backup import BackupError, new_recovery_secret
+    from pdm_memory.io.backup import BackupError, DestinationError, new_recovery_secret
     from pdm_memory.storage.factory import _resolve_scheme, _sqlite_path_from_url
 
     user = _require_user(args)
     secret = new_recovery_secret()
+    existed = os.path.lexists(args.out)
     try:
         # Opening a mistyped path would create an empty store and back that up.
         scheme, store = _resolve_scheme(args.store)
@@ -349,12 +362,16 @@ def cmd_backup(args: argparse.Namespace) -> None:
                 _fail(f"There is no store at {path}.")
         with Memory(store=args.store, user=user) as mem:
             manifest = mem.backup(args.out, secret)
-    except (BackupError, OSError, ImportError, ValueError) as error:
-        _fail(error)
+    except BaseException as error:
+        # A file that got its name keeps it, whatever came after, so show what opens it.
+        if not (existed or isinstance(error, DestinationError)) and os.path.lexists(args.out):
+            _print_secret(secret)
+        if isinstance(error, (BackupError, OSError, ImportError, ValueError, sqlite3.Error)):
+            _fail(error)
+        raise
     counts = manifest.counts.get(user, {})
     print(f"Backup written to {args.out} ({counts.get('memory_current', 0)} memories).")
-    print(f"Recovery secret: {secret}")
-    print("Write this down. Without it nobody can open this backup.")
+    _print_secret(secret)
 
 
 def _describe(counts: dict[str, int]) -> str:
@@ -370,14 +387,14 @@ def _print_preview(preview: object) -> None:
     print(f"Backup made {made}")
     for item in preview.collections:
         counts = preview.manifest.counts.get(item.id, {})
-        print(f"  {item.name} [{item.id}]: {_describe(counts)}")
+        print(f"  {_printable(item.name)} [{_printable(item.id)}]: {_describe(counts)}")
     omitted = ", ".join(f"{name}={count}" for name, count in preview.manifest.omitted.items())
-    print(f"Left out when it was made: {omitted or 'nothing counted'}")
+    print(f"Left out when it was made: {_printable(omitted) or 'nothing counted'}")
     if header.scope == "selection":
         print("The backup itself covers chosen collections only.")
     if preview.partial:
         names = ", ".join(f"{item.name} [{item.id}]" for item in preview.not_restored)
-        print(f"PARTIAL restore. Not restoring: {names}")
+        print(f"PARTIAL restore. Not restoring: {_printable(names)}")
     print(f"Destination: {preview.destination}")
     print("Not in a backup: the consequence ledger, the goal loop and guarded effects.")
     print(f"Memories you forgot after {made} may be in this backup.")
@@ -392,6 +409,8 @@ def _confirmed() -> bool:
 
 def cmd_restore(args: argparse.Namespace) -> None:
     import getpass
+    import shlex
+    import sqlite3
     from pathlib import Path
 
     from pdm_memory.io.backup import AlreadyRestoredError, BackupError, open_backup
@@ -418,13 +437,14 @@ def cmd_restore(args: argparse.Namespace) -> None:
                 print("Nothing was restored.")
                 sys.exit(1)
             result = prepared.commit()
-    except (BackupError, OSError, ImportError, ValueError) as error:
+    except (BackupError, OSError, ImportError, ValueError, sqlite3.Error) as error:
         _fail(error)
     print(f"{'PARTIAL restore' if result.partial else 'Restored'} to {result.destination}")
     for item in result.collections:
         print(
-            f"  {item.name}: pdm-cli --user {result.users[item.id]} "
-            f"list-memories --store {result.destination}"
+            f"  {_printable(item.name)}: pdm-cli --user "
+            f"{_printable(shlex.quote(result.users[item.id]))} "
+            f"list-memories --store {shlex.quote(str(result.destination))}"
         )
 
 

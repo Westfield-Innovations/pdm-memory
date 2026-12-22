@@ -374,3 +374,49 @@ class TestCLIBackup:
         _, errors, code = run_cli_err(["restore", str(out)], secret=new_recovery_secret())
         assert code == 1
         assert "This recovery secret does not open this file" in errors
+
+
+class TestCLIBackupEdges:
+    def test_ctrl_c_after_the_file_is_in_place_still_shows_the_secret(
+        self, tmp_path, monkeypatch
+    ):
+        from pdm_memory.io import _new_file
+        from pdm_memory.io.backup import verify_backup
+
+        real = _new_file._flush_to_disk
+
+        def interrupted(path, flags):
+            if path.is_dir():
+                raise KeyboardInterrupt
+            real(path, flags)
+
+        store = TestCLIBackup._store(tmp_path)
+        monkeypatch.setattr(_new_file, "_flush_to_disk", interrupted)
+        printed = StringIO()
+        with patch("sys.argv", ["pdm-cli", "--user", "default", "backup", "--store", store,
+                                "--out", str(tmp_path / "b")]), patch(
+            "sys.stdout", printed
+        ), pytest.raises(KeyboardInterrupt):
+            from pdm_memory.tools.cli import main
+
+            main()
+        secret = re.search(r"PDM(-[0-9A-Z]{4}){7}", printed.getvalue())[0]
+        with open(tmp_path / "b", "rb") as source:
+            verify_backup(source, secret)
+
+    def test_a_store_that_is_not_a_database_is_an_error_message(self, tmp_path):
+        (tmp_path / "s.db").write_bytes(b"not a database" * 100)
+        _, errors, code = run_cli_err(
+            ["backup", "--store", str(tmp_path / "s.db"), "--out", str(tmp_path / "b")]
+        )
+        assert code == 1 and errors.startswith("Error:")
+
+    def test_printed_file_contents_are_safe_to_read_and_paste(self, tmp_path):
+        from tests import backup_records as build
+        from tests.restore_files import SECRET, file_of
+
+        name = "a b;rm\x1b[2J"
+        file = file_of(tmp_path / "f.pdmbackup", [build.memory("m", name)], (name,))
+        printed, _, code = run_cli_err(["restore", str(file), "--yes"], secret=SECRET)
+        assert code == 0 and "\x1b" not in printed
+        assert "--user 'a b;rm[2J'" in printed
