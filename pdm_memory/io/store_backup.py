@@ -160,13 +160,14 @@ class _Selection:
             )
         # Live memories, then every deleted revision that a carried one names and
         # that names it back. Any other deleted row is forgotten.
+        # CROSS JOIN holds SQLite to this order; left free, it rescans the store per row.
         self._db.execute(
             "WITH RECURSIVE chain(digest) AS ("
             " SELECT digest FROM mem WHERE collection = :c AND live = 1"
             " UNION"
             " SELECT p.digest FROM chain"
-            " JOIN mem s ON s.collection = :c AND s.digest = chain.digest"
-            " JOIN mem p ON p.collection = :c AND p.digest = s.prev"
+            " CROSS JOIN mem s ON s.collection = :c AND s.digest = chain.digest"
+            " CROSS JOIN mem p ON p.collection = :c AND p.digest = s.prev"
             " WHERE p.next = s.digest AND p.live = 0) "
             "INSERT INTO carried SELECT :c, 'memory', digest FROM chain",
             {"c": collection},
@@ -240,10 +241,10 @@ class _Selection:
             "WITH RECURSIVE reached(digest) AS ("
             " SELECT digest FROM wanted WHERE collection = :c AND type = 'entity'"
             " UNION"
-            " SELECT e.merged FROM reached JOIN entity e"
+            " SELECT e.merged FROM reached CROSS JOIN entity e"
             " ON e.collection = :c AND e.digest = reached.digest WHERE e.merged IS NOT NULL) "
             "INSERT INTO carried SELECT :c, 'entity', r.digest FROM reached r "
-            "JOIN entity e ON e.collection = :c AND e.digest = r.digest",
+            "CROSS JOIN entity e ON e.collection = :c AND e.digest = r.digest",
             {"c": collection},
         )
 
