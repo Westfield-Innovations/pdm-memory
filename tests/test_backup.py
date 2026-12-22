@@ -308,9 +308,9 @@ def test_half_characters_outside_the_records_are_invalid(changes):
 
 
 @pytest.mark.parametrize("lines", [
-    [HEADER | {"collections": [{"id": HALF, "name": "n"}]}],
-    [HEADER | {"collections": [{"id": "c", "name": HALF}]}],
-    [HEADER | {"producer": HALF}],
+    [HEADER | {"collections": [{"id": HALF, "name": "n"}]}, END],
+    [HEADER | {"collections": [{"id": "c", "name": HALF}]}, END],
+    [HEADER | {"producer": HALF}, END],
     [HEADER, END | {"omitted": {HALF: 1}}],
 ])
 def test_half_characters_in_a_file_do_not_verify(lines):
