@@ -80,6 +80,12 @@ def _stored_revision(metadata: Mapping[str, Any]) -> int:
     return revision if type(revision) is int and 1 <= revision < 2**63 else 1
 
 
+def _too_deep(record_type: str, row_id: Any) -> BackupSourceError:
+    return BackupSourceError(
+        f"The {record_type} {row_id!r} holds values nested too deeply to back up."
+    )
+
+
 class _Selection:
     """What may leave the chosen collections of one snapshot."""
 
@@ -144,7 +150,10 @@ class _Selection:
 
     def _select_memories(self, collection: str) -> None:
         for row in self._rows("pdm_signatures", collection):
-            metadata = json.loads(row["metadata"] or "{}")
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except RecursionError:
+                raise _too_deep("memory", row["id"]) from None
             self._db.execute(
                 "INSERT INTO mem VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
                 (
@@ -267,7 +276,11 @@ class _Selection:
         ):
             for item in self._collections:
                 for data in produce(item.id):
-                    yield BackupRecord(record_type, item.id, self._clean(record_type, data))
+                    try:
+                        clean = self._clean(record_type, data)
+                    except RecursionError:
+                        raise _too_deep(record_type, data.get("id")) from None
+                    yield BackupRecord(record_type, item.id, clean)
 
     def _clean(self, record_type: str, data: dict[str, Any]) -> dict[str, Any]:
         """
@@ -590,9 +603,11 @@ def backup_store(
     from pdm_memory import __version__
 
     temporary = temporary_name(path, "writing")
+    entered = False
     try:
         exported_at = datetime.now(tz=timezone.utc)
         with opened as snapshot:
+            entered = True
             selection = _Selection(snapshot, collections, scope)
             try:
                 selection.select()
@@ -613,10 +628,15 @@ def backup_store(
             if verify_backup(source, secret) != written:
                 raise InvalidBackupError("The file does not read back as it was written.")
         move_into_place(temporary, path)
-    except BaseException:
+    except BaseException as error:
         try:
             temporary.unlink(missing_ok=True)
-        except OSError as error:
-            logger.warning("[PDM-Backup] could not remove a temporary file: %s", type(error))
+        except OSError as failure:
+            logger.warning("[PDM-Backup] could not remove a temporary file: %s", type(failure))
+        if isinstance(error, RuntimeError) and not entered:  # the driver's own refusal
+            raise BackupSourceError(
+                "A store cannot be backed up inside an open transaction. "
+                "Commit or roll it back first."
+            ) from None
         raise
     return written

@@ -455,3 +455,28 @@ def test_an_infinite_number_names_the_memory_and_changes_nothing(mem, tmp_path, 
     assert not list(tmp_path.glob("*b.pdmbackup*"))
     kept = conn.execute(f"SELECT {column} FROM pdm_signatures WHERE id = 'odd-one'").fetchone()
     assert kept[0] == float("inf")
+
+
+def test_a_leftover_open_transaction_is_a_source_error(mem, tmp_path):
+    mem.save("fact", tags=TAGS)
+    conn = mem._storage._conn()
+    conn.execute("UPDATE pdm_signatures SET retrieval_count = 1")
+    assert conn.in_transaction
+    with pytest.raises(BackupSourceError, match="open transaction"):
+        mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert conn.in_transaction and not list(tmp_path.glob("*b.pdmbackup*"))
+    conn.rollback()
+
+
+@pytest.mark.parametrize("depth", [3_000, 200_000])
+def test_deeply_nested_metadata_names_the_memory(mem, tmp_path, depth):
+    mem._storage.save(row("deep-one", "fact"))
+    conn = mem._storage._conn()
+    conn.execute(
+        "UPDATE pdm_signatures SET metadata = ?",
+        ('{"k": ' + "[" * depth + "]" * depth + "}",),
+    )
+    conn.commit()
+    with pytest.raises(BackupSourceError, match="deep-one"):
+        mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert not list(tmp_path.glob("*b.pdmbackup*"))
