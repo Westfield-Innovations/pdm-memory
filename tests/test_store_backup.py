@@ -358,3 +358,36 @@ def test_an_earlier_revisions_key_is_kept_without_breaking_the_rule(mem, tmp_pat
     with Memory(str(tmp_path / "copy.db"), user="u") as copy:
         again = memories(backup(copy, tmp_path, "again.pdmbackup"))
     assert again == found
+
+
+def test_mentions_made_identical_by_a_cleared_event_are_merged(tmp_path):
+    driver = EventfulSQLiteDriver(str(tmp_path / "s.db"))
+    driver.save(row("m", "the jar is green"))
+    for mention_id, event_id in (("m1", "gone-1"), ("m2", "gone-2")):
+        driver.record_mention(EntityMentionRecord(
+            id=mention_id, user="u", surface_form="Alex", signature_id="m",
+            source_event_id=event_id,
+        ))
+    target = tmp_path / "b.pdmbackup"
+    manifest = backup_store(driver, target, SECRET, collections=[BackupCollection("u", "u")])
+    driver.close()
+    assert manifest.counts["u"]["mention"] == 1
+    assert manifest.omitted["duplicate_mentions"] == 1
+    with prepare_restore(target, SECRET, tmp_path / "copy.db") as prepared:
+        prepared.commit()
+
+
+def test_the_resolved_one_of_two_merged_mentions_is_kept(tmp_path):
+    driver = EventfulSQLiteDriver(str(tmp_path / "s.db"))
+    driver.save(row("m", "the jar is green"))
+    entity_id = driver.resolve_or_create_entity(user="u", surface_form="Alex", field_id="work")
+    for mention_id, event_id, entity in (("m1", "gone-1", None), ("m2", "gone-2", entity_id)):
+        driver.record_mention(EntityMentionRecord(
+            id=mention_id, user="u", surface_form="Alex", signature_id="m",
+            source_event_id=event_id, entity_id=entity,
+        ))
+    target = tmp_path / "b.pdmbackup"
+    backup_store(driver, target, SECRET, collections=[BackupCollection("u", "u")])
+    driver.close()
+    kept = [r.data for r in records_of(target) if r.type == "mention"]
+    assert [(data["id"], data["entity_id"]) for data in kept] == [("m2", entity_id)]

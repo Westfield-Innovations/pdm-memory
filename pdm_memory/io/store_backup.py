@@ -55,6 +55,7 @@ CREATE TABLE entity (collection TEXT, digest BLOB, merged BLOB,
 CREATE TABLE support (collection TEXT, pressure BLOB, neighbor BLOB,
     PRIMARY KEY (collection, pressure, neighbor)) WITHOUT ROWID;
 CREATE TABLE gap (digest BLOB PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE mention (digest BLOB PRIMARY KEY, id BLOB, resolved INTEGER) WITHOUT ROWID;
 """
 
 
@@ -430,24 +431,46 @@ class _Selection:
                     ),
                 )
 
-    def _mentions(self, collection: str) -> Iterator[dict[str, Any]]:
+    def _carried_mentions(self, collection: str) -> Iterator[tuple[Mapping[str, Any], str, bytes]]:
+        """Each carried mention, the event it keeps, and a digest of what makes it one row."""
         for row in self._rows("pdm_entity_mentions", collection):
             signature = row["signature_id"]
+            event = row["source_event_id"]
             if signature:
                 if not self._carried(collection, "memory", signature):
                     continue
-            elif not self._carried(collection, "source_event", row["source_event_id"]):
+            elif not self._carried(collection, "source_event", event):
                 continue
+            if not self._carried(collection, "source_event", event):
+                event = ""
+            same = json.dumps([collection, event, signature, row["surface_form"]])
+            yield row, event, id_digest("mention", same)
+
+    def _mentions(self, collection: str) -> Iterator[dict[str, Any]]:
+        # Clearing an unknown event can make two mentions one row. A resolved one wins.
+        for row, _, digest in self._carried_mentions(collection):
+            self._db.execute(
+                "INSERT INTO mention VALUES (?, ?, ?) ON CONFLICT (digest) DO UPDATE "
+                "SET id = excluded.id, resolved = 1 WHERE excluded.resolved > mention.resolved",
+                (digest, id_digest("mention", row["id"]), int(bool(row["entity_id"]))),
+            )
+        for row, event, digest in self._carried_mentions(collection):
+            (kept,) = self._db.execute(
+                "SELECT id FROM mention WHERE digest = ?", (digest,)
+            ).fetchone()
+            if kept != id_digest("mention", row["id"]):
+                self._count("duplicate_mentions")
+                continue
+            if row["source_event_id"] and not event:
+                self._count("outside_references")
             data = {
                 key: row[key]
                 for key in ("id", "surface_form", "field_id", "resolution", "confidence")
             }
-            data["signature_id"] = signature
+            data["signature_id"] = row["signature_id"]
             data["observed_at"] = _time(row["observed_at"])
             data["resolved_at"] = _time(row["resolved_at"])
-            data["source_event_id"] = (
-                self._reference(collection, "source_event", row["source_event_id"]) or ""
-            )
+            data["source_event_id"] = event
             data["entity_id"] = self._reference(collection, "entity", row["entity_id"])
             yield data
 
