@@ -1,5 +1,6 @@
 """The store folder: create, open, use and close."""
 
+import asyncio
 import errno
 import hashlib
 import io
@@ -499,7 +500,7 @@ def test_a_nested_block_is_refused(store):
 
 def test_a_block_has_no_way_to_the_cloud(store):
     with store.use(personal(store)) as memory:
-        assert memory._token is None and memory._storage is store.driver
+        assert memory._token is None and memory._storage._driver is store.driver
 
 
 def test_find_save_by_key_and_by_text(store):
@@ -743,3 +744,53 @@ def test_another_windows_user_can_open_a_new_store(tmp_path):
         rules = access_rules(made)
         assert rules and all("(I)" in rule for rule in rules)  # all from the parent
         assert rules == access_rules(usual)
+
+
+def test_a_worker_of_the_block_uses_its_memory(store):
+    home = personal(store)
+
+    async def work(memory):
+        await asyncio.gather(
+            *(asyncio.to_thread(memory.save, f"fact {n}", tags=TAGS) for n in range(20))
+        )
+
+    with pytest.raises(KeyError), store.use(home) as memory:
+        asyncio.run(work(memory))
+        raise KeyError("the app failed")
+    with store.use(home) as memory:
+        assert memory.count() == 0
+        asyncio.run(work(memory))
+    with store.use(home) as memory:
+        assert memory.count() == 20
+
+
+def test_a_memory_is_refused_after_its_block(store):
+    home = personal(store)
+    with store.use(home) as old:
+        first = old.save("kept", tags=TAGS)
+    calls = (
+        lambda: old.save("late", tags=TAGS),
+        lambda: old.save_many([{"text": "late", "tags": TAGS}]),
+        lambda: old.recall("kept"),
+        lambda: old.delete(first),
+        old.count,
+    )
+    for call in calls:
+        with pytest.raises(RuntimeError, match="block has ended"):
+            call()
+    refused = []
+
+    def late():
+        try:
+            old.save("late", tags=TAGS)
+        except RuntimeError as error:
+            refused.append(str(error))
+
+    with pytest.raises(KeyError), store.use(home) as memory:
+        memory.save("of the next block", tags=TAGS)
+        thread = threading.Thread(target=late)
+        thread.start()
+        thread.join()
+        raise KeyError("the app failed")
+    with store.use(home) as memory:
+        assert memory.count() == 1 and len(refused) == 1

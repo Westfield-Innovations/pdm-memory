@@ -25,13 +25,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from typing_extensions import Self
 
 from pdm_memory.io.backup_errors import RecoverySecretError
 from pdm_memory.io.recovery_secret import new_recovery_secret, normalize_recovery_secret
 from pdm_memory.memory import Memory
+from pdm_memory.storage.base import BaseStorage
 from pdm_memory.storage.drive_policy import DriveFacts, check_drive
 from pdm_memory.storage.portable_driver import (
     PortableSQLiteDriver,
@@ -471,6 +472,37 @@ def _stored_collection(row: tuple[str, str, str]) -> StoreCollection:
     return StoreCollection(row[0], row[1], datetime.fromisoformat(row[2]))
 
 
+class _BlockStorage:
+    """The driver as one use() block sees it: every call is refused after the block."""
+
+    def __init__(self, driver: PortableSQLiteDriver) -> None:
+        self._driver = driver
+        self._ended = False
+
+    def end(self) -> None:
+        with self._driver._lock:  # a call already running finishes inside the block
+            self._ended = True
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._driver, name)
+        if not callable(value):
+            return value
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            with self._driver._lock:
+                if self._ended:
+                    raise RuntimeError(
+                        "this memory's use() block has ended; open a new block"
+                    )
+                return value(*args, **kwargs)
+
+        return call
+
+
+# Registered, not inherited: inherited methods would get past __getattr__.
+BaseStorage.register(_BlockStorage)
+
+
 class _BlockMemory(Memory):
     def close(self) -> None:
         """The connection is the store's: PortableStore.close() releases it."""
@@ -541,7 +573,13 @@ class PortableStore:
         """
         One collection's memory, for one all-or-nothing block.
 
-        Leaving the block without an error means saved. Blocks take turns and do not nest.
+        Leaving the block without an error means saved. If any write in the block
+        raises, even where the error was caught, nothing from the block is saved and
+        leaving it raises. Blocks take turns and do not nest.
+
+        Threads started by the block may use its ``memory``, and join the block; wait
+        for them before leaving it. They must not call the store, which is waiting for
+        the block to end. The ``memory`` refuses to work after the block.
         """
         if self._holder == threading.get_ident():
             raise RuntimeError(
@@ -552,7 +590,13 @@ class PortableStore:
             try:
                 with self._block():
                     self._require(collection_id)
-                    yield _BlockMemory(storage=self.driver, user=collection_id)
+                    storage = _BlockStorage(self.driver)
+                    try:
+                        yield _BlockMemory(
+                            storage=cast(BaseStorage, storage), user=collection_id
+                        )
+                    finally:
+                        storage.end()
             finally:
                 self._holder = None
 

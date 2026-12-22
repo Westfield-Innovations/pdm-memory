@@ -10,11 +10,15 @@ Needs the ``portable`` extra; nothing else in the package imports this module.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
+import threading
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
@@ -113,18 +117,82 @@ def open_connection(path: str | Path, database_key: bytes, *, mode: str) -> Any:
     return connection
 
 
+# Methods that change nothing. Every other public method is taken to write, so one
+# added to the SDK later is safe before anyone lists it here.
+_READS = frozenset(
+    """
+    check_integrity claims count count_below_carried coverage_gaps delete_source_event
+    earlier_revision entities_visible_in entities_with_no_live_membership
+    entity_ids_for_signatures fields_of find_by_hash find_by_hashes
+    find_by_idempotency_key find_by_idempotency_keys find_event_by_hash get get_entity
+    get_many get_mention get_source_event id_in_use iter_linked_signatures iter_mentions
+    iter_source_events links list list_drawers list_entities list_source_events
+    members_of memberships_of mentions_for_entity partition_signatures_by_field ping
+    related_entities relationships_of signature_fields signature_memberships_of
+    signatures_for_entity signatures_for_event supports_events supports_fields
+    trajectory unresolved_mentions update_source_event
+    """.split()
+)
+_OWN_TURN = frozenset({"close", "read_snapshot", "transaction"})  # these take turns by themselves
+_DONE = object()
+
+
+def _one_at_a_time(method: Callable[..., Any], reads: bool) -> Callable[..., Any]:
+    """The method with the connection to itself; a write is also whole or nothing."""
+    if inspect.isgeneratorfunction(method):
+
+        @functools.wraps(method)
+        def each(self: PortableSQLiteDriver, *args: Any, **kwargs: Any) -> Iterator[Any]:
+            found = method(self, *args, **kwargs)
+            while True:
+                with self._lock:
+                    item = next(found, _DONE)
+                if item is _DONE:
+                    return
+                yield item
+
+        return each
+
+    @functools.wraps(method)
+    def call(self: PortableSQLiteDriver, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            if reads:
+                return method(self, *args, **kwargs)
+            with self.transaction():
+                return method(self, *args, **kwargs)
+
+    return call
+
+
+def _serialised(cls: type[PortableSQLiteDriver]) -> type[PortableSQLiteDriver]:
+    for name in dir(cls):
+        if not name.startswith("_") and name not in _OWN_TURN:
+            setattr(cls, name, _one_at_a_time(getattr(cls, name), name in _READS))
+    return cls
+
+
+@_serialised
 class PortableSQLiteDriver(EventfulSQLiteDriver):
-    """One connection for every thread; callers take turns."""
+    """
+    One connection for every thread; calls take turns.
+
+    A transaction belongs to the connection, so whatever any thread writes while one
+    is open is part of it. It is saved together or not at all: once any write inside
+    it has raised, even where the error was caught, nothing in it is saved and leaving
+    it raises. A write outside a transaction is a transaction of its own.
+    """
 
     _JOURNAL_MODE = "PERSIST"
 
     def __init__(self, db_path: str, connection: Any) -> None:
         self.lost = False  # the drive stopped answering
-        self._failed = (
-            False  # a write in the current block failed, even if the caller hid it
-        )
+        self._failed = False  # a write in the open transaction raised
         self._connection: Any | None = connection
+        # Held for one call, never while an application's own code runs.
+        self._lock = threading.RLock()
         super().__init__(db_path=db_path)
+        # The base class keeps the transaction depth per thread; here there is one.
+        self._local = SimpleNamespace(txn_depth=0)
 
     def _conn(self) -> Any:
         if self.lost or self._connection is None:
@@ -136,16 +204,43 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         """
         A block that is saved together or not at all.
 
-        Leaving it without an error means saved. Only SaveUncertainError leaves that open.
+        Leaving it without an error means saved. Only SaveUncertainError leaves that
+        open. Inside an open transaction, from any thread, this joins it.
         """
-        if getattr(self._local, "txn_depth", 0):
-            with self._inner_transaction():
+        dbapi2 = sqlcipher()
+        with self._lock:
+            joined = bool(self._local.txn_depth)
+            if not joined:
+                connection = self._conn()
+                self._begin(connection)
+        if joined:
+            try:
                 yield
+            except BaseException as error:
+                self._failed = True
+                if isinstance(error, dbapi2.Error):
+                    raise self._noted(translate_error(error)) from None
+                raise
             return
-        connection = self._conn()
+        try:
+            yield
+        except BaseException as error:
+            with self._lock:
+                self._local.txn_depth = 0
+                self._undo(connection)
+            if isinstance(error, dbapi2.Error):
+                raise self._noted(translate_error(error)) from None
+            if isinstance(error, StoreError):
+                self._noted(error)
+            raise
+        with self._lock:
+            self._local.txn_depth = 0
+            self._commit(connection)
+
+    def _begin(self, connection: Any) -> None:
         dbapi2 = sqlcipher()
         try:
-            if connection.in_transaction:  # left by a write that failed outside a block
+            if connection.in_transaction:
                 connection.rollback()
             connection.execute("BEGIN IMMEDIATE")
             # SQLite can cancel a transaction by itself, and the next write then starts
@@ -155,30 +250,6 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
             raise self._noted(translate_error(error)) from None
         self._failed = False
         self._local.txn_depth = 1
-        try:
-            yield
-        except BaseException as error:
-            self._local.txn_depth = 0
-            self._undo(connection)
-            if isinstance(error, dbapi2.Error):
-                raise self._noted(translate_error(error)) from None
-            if isinstance(error, StoreError):
-                self._noted(error)
-            raise
-        self._local.txn_depth = 0
-        self._commit(connection)
-
-    @contextmanager
-    def _inner_transaction(self) -> Generator[None]:
-        dbapi2 = sqlcipher()
-        try:
-            with super().transaction():
-                yield
-        except dbapi2.Error as error:
-            # save_many catches this and carries on, so the outer block has to know.
-            failure = self._noted(translate_error(error))
-            self._failed |= isinstance(failure, (DiskFullError, StoreMissingError))
-            raise
 
     def _commit(self, connection: Any) -> None:
         dbapi2 = sqlcipher()
@@ -215,6 +286,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
             logger.debug("[PDM-Portable] rollback failed")
 
     def close(self) -> None:
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            connection.close()
+        with self._lock:
+            connection, self._connection = self._connection, None
+            if connection is not None:
+                connection.close()

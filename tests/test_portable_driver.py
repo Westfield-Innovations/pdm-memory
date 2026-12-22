@@ -22,6 +22,7 @@ from pdm_memory.storage.portable_driver import (
 )
 from pdm_memory.storage.portable_errors import (
     DiskFullError,
+    DriveUnsafeError,
     NotSavedError,
     SaveUncertainError,
     StoreInUseError,
@@ -272,7 +273,7 @@ def test_an_error_in_the_block_undoes_the_block(driver, memory):
 
 def test_a_failed_save_outside_a_block_does_not_stop_the_next(driver, memory):
     fill_the_disk(driver)
-    with pytest.raises(dbapi2.OperationalError):
+    with pytest.raises(DiskFullError):
         for item in LONG_ITEMS:
             memory.save(item["text"], tags=item["tags"])
     make_room(driver)
@@ -285,7 +286,7 @@ def test_a_failed_save_outside_a_block_does_not_stop_the_next(driver, memory):
 def test_a_snapshot_reads_this_store_and_refuses_writes(driver, memory):
     with driver.read_snapshot() as snapshot:
         rows = list(snapshot.rows("pdm_signatures", "home"))
-        with pytest.raises(dbapi2.OperationalError):
+        with pytest.raises(DriveUnsafeError):
             memory.save("not inside a snapshot", tags=["one", "two", "three"])
     assert [row["compressed_fact"] for row in rows] == ["the first fact"]
     with driver.transaction():
@@ -336,3 +337,122 @@ def test_a_commit_that_is_refused_saves_nothing_and_keeps_the_store(driver, memo
         memory.save("refused", tags=["one", "two", "three"])
     driver._connection = real
     assert driver.lost is False and memory.count() == 1
+
+
+TAGS = ["one", "two", "three"]
+BROKEN_TAGS = ["ok", "half \ud800", "x"]  # SQLite refuses the second tag
+
+
+def stored(driver):
+    """Each memory with the number of its tags, so half a memory shows."""
+    query = (
+        "SELECT compressed_fact, (SELECT COUNT(*) FROM pdm_tags WHERE pressure_id = id) "
+        "FROM pdm_signatures ORDER BY compressed_fact"
+    )
+    return [tuple(row) for row in driver._conn().execute(query)]
+
+
+def test_a_batch_that_fails_late_stores_nothing_and_says_so(driver):
+    memory = Memory(storage=driver, user="home")
+    items = [{"text": f"fact {number}", "tags": TAGS} for number in range(501)]
+    items[500]["metadata"] = {"not json": object()}
+    with pytest.raises(NotSavedError), driver.transaction():
+        result = memory.save_many(items)
+    assert (result["saved"], result["errors"]) == (0, 501)
+    assert stored(driver) == []
+
+
+def test_a_batch_outside_a_block_never_reports_what_it_did_not_store(driver):
+    memory = Memory(storage=driver, user="home")
+    with pytest.raises(NotSavedError):
+        memory.save_many(
+            [{"text": "good", "tags": TAGS}, {"text": "bad", "tags": BROKEN_TAGS}]
+        )
+    assert stored(driver) == []
+
+
+def test_a_failed_save_that_the_app_catches_stores_no_part_of_the_block(driver):
+    memory = Memory(storage=driver, user="home")
+    with pytest.raises(NotSavedError), driver.transaction():
+        memory.save("before", tags=TAGS)
+        with pytest.raises(UnicodeEncodeError):
+            memory.save("half", tags=BROKEN_TAGS, drawer="plant")
+        memory.save("after", tags=TAGS)
+    assert stored(driver) == []
+    assert memory.list_drawers() == []
+
+
+def test_a_failed_save_outside_a_block_leaves_no_part_behind(driver):
+    memory = Memory(storage=driver, user="home")
+    with pytest.raises(UnicodeEncodeError):
+        memory.save("half", tags=BROKEN_TAGS, drawer="plant")
+    memory.save("whole", tags=TAGS)  # must not take the half one with it
+    assert stored(driver) == [("whole", 3)]
+
+
+def test_a_failed_update_outside_a_block_changes_nothing(driver):
+    memory = Memory(storage=driver, user="home")
+    first = memory.save("old text", tags=TAGS)
+    with pytest.raises(UnicodeEncodeError):
+        memory.update(first, text="new text", tags=BROKEN_TAGS)
+    memory.save("zz", tags=TAGS)
+    assert stored(driver) == [("old text", 3), ("zz", 3)]
+
+
+def run_in_threads(*targets):
+    """Run each in its own thread; a thread still running after a minute is stuck."""
+    errors = []
+
+    def guarded(target):
+        try:
+            target()
+        except BaseException as error:  # noqa: BLE001 - collected for the assertion
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=guarded, args=(target,), daemon=True)
+        for target in targets
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not any(thread.is_alive() for thread in threads), "deadlock"
+    return errors
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_worker_thread_joins_the_open_block(driver, fails):
+    memory = Memory(storage=driver, user="home")
+
+    def block():
+        with driver.transaction():
+            memory.save("from the block", tags=TAGS)
+            assert run_in_threads(lambda: memory.save("from a worker", tags=TAGS)) == []
+            if fails:
+                raise KeyError("the app failed")
+
+    if fails:
+        with pytest.raises(KeyError):
+            block()
+        assert stored(driver) == []
+    else:
+        block()
+        assert stored(driver) == [("from a worker", 3), ("from the block", 3)]
+
+
+def test_many_workers_write_in_one_block_without_a_deadlock(driver):
+    memory = Memory(storage=driver, user="home")
+
+    def work(worker):
+        for number in range(10):
+            memory.save(f"{worker} save {number}", tags=TAGS)
+            memory.save_many([{"text": f"{worker} many {number}", "tags": TAGS}])
+            memory.recall("save", k=3)
+            with driver.transaction():
+                memory.save(f"{worker} nested {number}", tags=TAGS)
+
+    with driver.transaction():
+        workers = [lambda worker=worker: work(worker) for worker in range(8)]
+        assert run_in_threads(*workers) == []
+    assert [tags for _, tags in stored(driver)] == [3] * 240
