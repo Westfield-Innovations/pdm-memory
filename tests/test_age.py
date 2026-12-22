@@ -212,3 +212,10 @@ def test_the_right_error_for_each_cause():
     with pytest.raises(BackupLimitError):
         _open(sealed, "secret", max_work_factor=14)
     assert b" 15\n" in sealed[:120]
+
+
+@pytest.mark.parametrize("factor", [b"19", b"9" * 5000])
+def test_a_work_factor_above_the_limit_is_refused_however_long(factor):
+    sealed = _seal(b"x", "secret").replace(b" 15\n", b" " + factor + b"\n", 1)
+    with pytest.raises(BackupLimitError):
+        _open(sealed, "secret")

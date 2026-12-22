@@ -128,6 +128,7 @@ def _without(key):
     memory("a", metadata={"superseded_by": "b"}),
     memory("a", metadata={"_pdm_backup": {}}),
     link("a", "b", kind="secret"),
+    memory("a", intent_tags=["jar", 4]),
 ])
 def test_a_bad_record_is_invalid_and_is_not_quoted(record):
     with pytest.raises(InvalidBackupError) as caught:

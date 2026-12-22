@@ -105,7 +105,7 @@ _SPEC: dict[str, dict[str, tuple[Any, bool, Any]]] = {
         "t_persistence": _opt("number", 30.0),
         "phase_privilege": _opt("number", 1.0),
         "effective_spike": _opt("number"),
-        "intent_tags": _opt("list", []),
+        "intent_tags": _opt("tags", []),
         "question_regime": _opt("text", "neutral"),
         "domain": _opt("text", "insight"),
         "retrieval_count": _opt("integer", 0),
@@ -244,6 +244,8 @@ def _fits(kind: Any, value: Any) -> bool:
         return isinstance(value, str) and _is_time(value)
     if kind == "list":
         return isinstance(value, list)
+    if kind == "tags":  # half characters are allowed, as stored JSON holds them
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
     if kind == "object":
         return isinstance(value, dict)
     if isinstance(value, bool):

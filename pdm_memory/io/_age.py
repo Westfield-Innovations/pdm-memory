@@ -252,11 +252,14 @@ class AgeReader:
             or len(stanza.body) != 16 + _TAG_SIZE
         ):
             raise DamagedBackupError("The start of the file is damaged.")
-        work_factor = int(stanza.args[2])
-        if work_factor > max_work_factor:
+        digits = stanza.args[2]
+        # int() refuses very long text with its own error, so the length is looked at first.
+        if len(digits) > len(str(max_work_factor)) or int(digits) > max_work_factor:
             raise BackupLimitError(
-                f"Opening this file takes work factor {work_factor}; the limit is {max_work_factor}."
+                "Opening this file takes a higher work factor than the limit of "
+                f"{max_work_factor}."
             )
+        work_factor = int(digits)
         wrap_key = primitives.stretch(passphrase, salt, work_factor)
         try:
             file_key = primitives.cipher(wrap_key).decrypt(bytes(12), stanza.body, None)
