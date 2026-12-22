@@ -2,21 +2,38 @@
 
 import hashlib
 import json
+import logging
 import os
+import shutil
+import socket
+import subprocess
+import sys
+import uuid
 
 import pytest
 
 pytest.importorskip("sqlcipher3")
 
+from pdm_memory import Memory  # noqa: E402
 from pdm_memory.storage import portable  # noqa: E402
 from pdm_memory.storage.drive_policy import DriveFacts  # noqa: E402
-from pdm_memory.storage.portable import create_store, new_memory_key, read_store_id  # noqa: E402
+from pdm_memory.storage.portable import (  # noqa: E402
+    create_store,
+    new_memory_key,
+    open_store,
+    read_store_id,
+)
 from pdm_memory.storage.portable_errors import (  # noqa: E402
     DriveUnsafeError,
     KeyMistypedError,
     StoreDamagedError,
     StoreExistsError,
+    StoreInUseError,
     StoreMissingError,
+    StoreNewerError,
+    StoreOlderCopyError,
+    WrongKeyError,
+    WrongStoreError,
 )
 
 KEY = "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S"
@@ -143,3 +160,150 @@ def test_the_schema_has_not_changed_without_a_new_version(tmp_path):
     assert fingerprint == SCHEMA_FINGERPRINTS[portable.STORE_SCHEMA_VERSION], (
         f"The schema changed. Raise STORE_SCHEMA_VERSION and add its fingerprint: {fingerprint}"
     )
+
+
+def save_one(store, text):
+    """One saved memory, without collections or blocks."""
+    Memory(storage=store.driver, user="home").save(text, tags=["one", "two", "three"])
+
+
+def texts(store):
+    return [row.compressed_fact for row in store.driver.list(user="home")]
+
+
+OPENER = """
+import sys
+from pdm_memory.storage.portable import open_store
+from pdm_memory.storage.portable_errors import StoreError
+try:
+    open_store(sys.argv[1], sys.argv[2]).close()
+    print("opened")
+except StoreError as error:
+    print(error.code)
+"""
+
+
+def open_elsewhere(folder, key=KEY):
+    """What a second program gets."""
+    done = subprocess.run(
+        [sys.executable, "-c", OPENER, str(folder), key], capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+def test_a_store_opens_from_another_place(tmp_path, store_folder):
+    with open_store(store_folder, KEY) as store:
+        save_one(store, "the stop valve is under the stairs")
+        store_id = store.store_id
+    moved = tmp_path / "Another drive" / "memory"
+    moved.parent.mkdir()
+    shutil.move(store_folder, moved)
+    with open_store(moved, KEY.lower(), expected_store_id=store_id) as store:
+        assert store.store_id == store_id and store.open_count == 2
+        assert texts(store) == ["the stop valve is under the stairs"]
+
+
+def test_a_wrong_key_changes_nothing(store_folder, tmp_path):
+    other = new_memory_key()
+    create_store(tmp_path / "other", other)
+    before = contents(store_folder)
+    for key in (other, new_memory_key()):
+        with pytest.raises(WrongKeyError):
+            open_store(store_folder, key)
+        assert contents(store_folder) == before
+    with pytest.raises(KeyMistypedError):
+        open_store(store_folder, KEY[:-1])
+    open_store(store_folder, KEY).close()  # a refusal does not keep the folder
+
+
+def test_a_missing_store_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PDM_STORE", "cloud")
+    monkeypatch.setenv("PDM_TOKEN", "a-token")
+    monkeypatch.setenv("PDM_CLOUD_URL", "https://cloud.invalid")
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("a socket was opened")
+
+    monkeypatch.setattr(socket, "socket", no_network)
+    with pytest.raises(StoreMissingError):
+        open_store(tmp_path / "absent", KEY)
+    assert os.listdir(tmp_path) == []
+    (tmp_path / "half").mkdir()
+    (tmp_path / "half" / "store.json").write_text(
+        json.dumps({"format": "pdm-store", "version": 1, "store_id": str(uuid.uuid4())}), "utf-8"
+    )
+    with pytest.raises(StoreMissingError):
+        open_store(tmp_path / "half", KEY)
+    assert os.listdir(tmp_path / "half") == ["store.json"]
+
+
+def test_another_store_in_the_same_place_is_refused(store_folder):
+    with pytest.raises(WrongStoreError):
+        open_store(store_folder, KEY, expected_store_id=uuid.uuid4())
+
+
+def test_swapped_store_ids_do_not_open(tmp_path, store_folder):
+    create_store(tmp_path / "other", new_memory_key())
+    shutil.copyfile(tmp_path / "other" / "store.json", store_folder / "store.json")
+    with pytest.raises(WrongKeyError):
+        open_store(store_folder, KEY)
+
+
+def test_an_empty_database_file_is_damage_and_stays_empty(store_folder):
+    (store_folder / "memory.pdmstore").write_bytes(b"")
+    with pytest.raises(StoreDamagedError):
+        open_store(store_folder, KEY)
+    assert (store_folder / "memory.pdmstore").read_bytes() == b""
+
+
+def test_a_newer_store_is_refused(store_folder, monkeypatch):
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 0)
+    with pytest.raises(StoreNewerError):
+        open_store(store_folder, KEY)
+
+
+def test_an_older_copy_is_noticed(store_folder):
+    open_store(store_folder, KEY).close()
+    for _ in range(2):  # refusing does not count as an opening
+        with pytest.raises(StoreOlderCopyError):
+            open_store(store_folder, KEY, last_open_count=5)
+    with open_store(store_folder, KEY, last_open_count=5, accept_older_copy=True) as store:
+        assert store.open_count == 2
+
+
+def test_a_refused_drive_is_not_opened(store_folder):
+    with pytest.raises(DriveUnsafeError):
+        open_store(store_folder, KEY, drive_facts=DriveFacts(kind="network"))
+
+
+def test_a_second_program_is_refused(store_folder):
+    with open_store(store_folder, KEY) as store:
+        assert open_elsewhere(store_folder) == "store_in_use"
+        save_one(store, "still the only writer")
+        assert texts(store) == ["still the only writer"]
+    assert open_elsewhere(store_folder) == "opened"
+
+
+def test_a_second_open_here_is_refused_and_the_lock_stays(tmp_path, store_folder):
+    (tmp_path / "link").symlink_to(store_folder, target_is_directory=True)
+    with open_store(store_folder, KEY) as store:
+        for folder in (store_folder, tmp_path / "link"):
+            with pytest.raises(StoreInUseError):
+                open_store(folder, KEY)
+        assert open_elsewhere(store_folder) == "store_in_use"
+        save_one(store, "kept")
+
+
+def test_the_key_is_never_shown(store_folder, caplog):
+    caplog.set_level(logging.DEBUG)
+    shown = []
+    for key in (new_memory_key(), KEY[:-1]):
+        with pytest.raises((WrongKeyError, KeyMistypedError)) as caught:
+            open_store(store_folder, key)
+        shown.append(f"{caught.value!r} {caught.value}")
+    with open_store(store_folder, KEY) as store:
+        hex_key = portable.derive_database_key(KEY, store.store_id).hex()
+        shown += [repr(store), repr(vars(store)), repr(vars(store.driver)), caplog.text]
+    for text in shown:
+        for secret in (KEY, KEY[7:11] + "-", "89AB", hex_key):
+            assert secret not in text
