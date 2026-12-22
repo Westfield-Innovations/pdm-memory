@@ -228,7 +228,7 @@ Counts come last because they are known only after streaming. The names are the 
 2. **Select** what may leave (next section). Ids are kept, as hashes, in a private temporary SQLite database (`sqlite3.connect("")`), so memory use stays flat and no driver needs its own selection code.
 3. **Encrypt and write** to a temporary file beside the target.
 4. **Verify.** Close it, reopen it, run `verify_backup`, and compare the returned manifest with the one written.
-5. **Offer.** Only then does it take its final name. An existing file is never overwritten.
+5. **Offer.** Only then does it take its final name. An existing file is never overwritten. The name is given with a hard link, in one step; where the drive has none, the free name is claimed and the file moved over it, and a kill between those two can leave an empty file.
 
 Any failure removes the temporary file: any exception at all, including a driver's own types and Ctrl-C.
 
@@ -295,8 +295,8 @@ backup file ──> check + load ──> temporary store ──> preview ──>
 
 1. **Prepare.** Read the header, then look at the destination (below). Load the file into `.<name>.restoring-<random>` in the destination folder, which must exist, inside one transaction, with all the checks above. Then compare row counts in the temporary store with the counts in the file.
 2. **Preview.** Show when the backup was made, its collections, current and earlier memories, what was omitted, the destination, and whether the restore is partial. It always warns that memories forgotten after `exported_at` may be in the file.
-3. **Commit.** Write the restore label, checkpoint any WAL, switch the journal to `DELETE`, close, flush to disk, then claim the destination name exclusively and move the file over it. The new store appears complete or not at all.
-4. **Discard**, or leaving the `with` block without a commit, deletes the temporary store. So does any exception, whatever its type: a store's own driver may raise errors that are not `sqlite3.Error`. The connection is closed first, because Windows does not delete an open file. Temporary stores for the same destination older than 24 hours are removed at the next prepare, because they may hold readable text.
+3. **Commit.** Write the restore label, checkpoint any WAL, switch the journal to `DELETE`, close, flush to disk, then give it the destination name if that is free, in the same way as a backup. The new store appears complete or not at all.
+4. **Discard**, or leaving the `with` block without a commit, deletes the temporary store. So does any exception, whatever its type: a store's own driver may raise errors that are not `sqlite3.Error`. The connection is closed first, because Windows does not delete an open file. Temporary stores for the same destination older than 24 hours are removed at the next prepare, even one the destination then refuses, because they may hold readable text.
 
 The source store is never opened.
 

@@ -579,6 +579,8 @@ def _remove_abandoned(destination: Path) -> None:
         rf"(\.{re.escape(destination.name)}\.restoring-[0-9a-f]{{8}})(-wal|-shm|-journal)?"
     )
     newest: dict[str, float] = {}
+    if not destination.parent.is_dir():
+        return
     for entry in os.scandir(destination.parent):
         if match := pattern.fullmatch(entry.name):
             # A store being written may have an old main file and a fresh journal.
@@ -619,8 +621,8 @@ def prepare_restore(
         prepared = PreparedRestore(
             destination, reader.header.backup_id, chosen, users, store_factory
         )
+        _remove_abandoned(destination)  # also when the destination is then refused
         prepared._check_destination()
-        _remove_abandoned(destination)
         try:
             prepared._prepare(reader)
         except BaseException:

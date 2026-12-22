@@ -318,3 +318,14 @@ def test_nothing_secret_is_logged_or_raised(caplog, tmp_path):
     with contextlib.closing(sqlite3.connect(tmp_path / "new.db")) as connection:
         (label,) = connection.execute("SELECT info FROM pdm_restores").fetchone()
     assert "4711" not in label
+
+
+def test_abandoned_stores_go_even_when_the_destination_is_taken(file, folder):
+    abandoned = folder / ".new.db.restoring-0123abcd"
+    abandoned.write_bytes(b"readable text")
+    day_old = time.time() - 25 * 60 * 60
+    os.utime(abandoned, (day_old, day_old))
+    (folder / "new.db").write_bytes(b"something else")
+    with pytest.raises(DestinationError):
+        prepare_restore(file, SECRET, folder / "new.db")
+    assert [item.name for item in folder.iterdir()] == ["new.db"]
