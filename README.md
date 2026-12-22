@@ -402,7 +402,7 @@ Memory text, your metadata, entity aliases, and an event's provenance, owner and
 
 **Keep the recovery secret.** A lost secret cannot be recovered, and the file cannot be opened without it.
 
-**Restoring** always writes a new file. It never touches the source store, never overwrites, and refuses a wrong secret or a damaged or incomplete file before a store appears. Restoring the same backup again is refused while the first copy exists; move or delete that copy first. A restore of only some collections is labelled partial.
+**Restoring** always writes a new file. It never touches the source store, never overwrites, and refuses a wrong secret or a damaged or incomplete file before a store appears. A second restore of the same backup is refused if the destination is already a copy of it, and `pdm-cli restore` also checks the `pdm-restored-*.db` files in the destination's folder. A copy under another name or in another folder is not seen, so restoring elsewhere makes another copy. A restore of only some collections is labelled partial.
 
 **Without this SDK**, the file is a standard [age](https://c2sp.org/age) file holding gzipped JSON Lines: `age -d my.pdmbackup | gunzip`.
 
