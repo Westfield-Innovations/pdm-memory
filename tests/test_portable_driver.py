@@ -79,7 +79,7 @@ def _a_working_day(memory):
         sorted((drawer.domain, drawer.signature_count) for drawer in memory.list_drawers()),
         memory.count(),
         memory.explain(second).compressed_fact,
-        len(memory._storage.links("home")),
+        len(memory._storage.links("home", [first, second], side="out")),
     )
 
 
