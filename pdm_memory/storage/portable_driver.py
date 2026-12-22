@@ -146,7 +146,7 @@ def _one_at_a_time(method: Callable[..., Any], reads: bool) -> Callable[..., Any
         def each(self: PortableSQLiteDriver, *args: Any, **kwargs: Any) -> Iterator[Any]:
             found = method(self, *args, **kwargs)
             while True:
-                with self._lock:
+                with self._call():
                     item = next(found, _DONE)
                 if item is _DONE:
                     return
@@ -156,11 +156,11 @@ def _one_at_a_time(method: Callable[..., Any], reads: bool) -> Callable[..., Any
 
     @functools.wraps(method)
     def call(self: PortableSQLiteDriver, *args: Any, **kwargs: Any) -> Any:
-        with self._lock:
-            if reads:
+        if reads:
+            with self._call():
                 return method(self, *args, **kwargs)
-            with self.transaction():
-                return method(self, *args, **kwargs)
+        with self._lock, self.transaction():
+            return method(self, *args, **kwargs)
 
     return call
 
@@ -221,7 +221,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
 
         It is refused while a transaction is open, and cannot be written through.
         """
-        with self._lock, super().read_snapshot() as snapshot:
+        with self._call(), super().read_snapshot() as snapshot:
             self._reader = threading.get_ident()
             try:
                 yield snapshot

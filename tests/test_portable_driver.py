@@ -455,3 +455,49 @@ def test_many_workers_write_in_one_block_without_a_deadlock(driver):
         workers = [lambda worker=worker: work(worker) for worker in range(8)]
         assert run_in_threads(*workers) == []
     assert [tags for _, tags in stored(driver)] == [3] * 240
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda driver: driver.count("home"),
+        lambda driver: driver.list(user="home"),
+        lambda driver: list(driver.iter_source_events(user="home")),
+    ],
+)
+def test_a_read_from_a_pulled_drive_is_a_store_error(driver, memory, read):
+    driver._connection = Failing(driver._connection, code=IOERR_WRITE, statement="FROM")
+    with pytest.raises(StoreMissingError):
+        read(driver)
+    assert driver.lost is True
+
+
+def test_a_read_that_fails_in_a_block_is_a_store_error(driver, memory):
+    real = driver._connection
+    with pytest.raises(StoreMissingError), driver.transaction():
+        driver._connection = Failing(real, code=IOERR_WRITE, statement="SELECT")
+        with pytest.raises(StoreMissingError):
+            memory.count()
+    assert driver.lost is True
+
+
+def test_a_snapshot_of_a_pulled_drive_is_a_store_error(driver, memory):
+    real = driver._connection
+    driver._connection = Failing(real, code=IOERR_WRITE, statement="FROM pdm_")
+    with pytest.raises(StoreMissingError):
+        with driver.read_snapshot() as snapshot:
+            list(snapshot.rows("pdm_signatures", "home"))
+    assert driver.lost is True
+
+
+def test_a_backup_of_a_lost_drive_says_the_memory_is_not_there(
+    driver, memory, tmp_path
+):
+    driver._connection = Failing(driver._connection, code=IOERR_WRITE, statement="FROM")
+    with pytest.raises(StoreMissingError):
+        backup_store(
+            driver,
+            tmp_path / "home.pdmbackup",
+            new_recovery_secret(),
+            collections=[BackupCollection("home", "Personal")],
+        )
