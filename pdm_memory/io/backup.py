@@ -285,7 +285,7 @@ class BackupReader:
             raise InvalidBackupError("The backup does not hold as many records as it states.")
         return BackupManifest(self.header, counts, _checked_counts(line["omitted"]))
 
-    def __enter__(self) -> BackupReader:
+    def __enter__(self) -> BackupReader:  # noqa: PYI034 - typing.Self needs 3.11
         return self
 
     def __exit__(self, *_: object) -> None:

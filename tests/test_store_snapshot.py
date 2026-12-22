@@ -73,9 +73,8 @@ def test_the_read_ends_whatever_is_raised(driver, error):
 
 
 def test_a_snapshot_inside_a_transaction_is_refused(driver):
-    with driver.transaction(), pytest.raises(RuntimeError):
-        with driver.read_snapshot():
-            pass
+    with driver.transaction(), pytest.raises(RuntimeError), driver.read_snapshot():
+        pass
 
 
 def test_tables_that_are_absent_and_names_that_are_unknown(driver):

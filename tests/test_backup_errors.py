@@ -1,7 +1,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from pdm_memory.io.backup_errors import AlreadyRestoredError, BackupError, WrongSecretError
+from pdm_memory.io.backup_errors import (
+    AlreadyRestoredError,
+    BackupError,
+    WrongSecretError,
+)
 
 
 def test_every_error_has_the_documented_code():

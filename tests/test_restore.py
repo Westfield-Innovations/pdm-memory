@@ -13,7 +13,11 @@ from pdm_memory.io.backup import (
     InvalidBackupError,
     open_backup,
 )
-from pdm_memory.io.restore import default_restore_name, prepare_restore, read_restore_info
+from pdm_memory.io.restore import (
+    default_restore_name,
+    prepare_restore,
+    read_restore_info,
+)
 from pdm_memory.io.store_backup import backup_store
 from pdm_memory.storage.base import BACKUP_TABLES
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver

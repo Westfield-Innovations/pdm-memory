@@ -225,9 +225,9 @@ def read_payload(source: BinaryIO, file_key: bytes) -> Iterator[bytes]:
         if plain is None:
             # A whole chunk that is authentic under the other final mark (bytes follow the
             # last chunk, or the last chunk is missing) is handed out before the refusal.
-            if len(sealed) == CHUNK_SIZE + _TAG_SIZE:
-                if (plain := unseal(sealed, counter, not final)) is not None:
-                    yield plain
+            full = len(sealed) == CHUNK_SIZE + _TAG_SIZE
+            if full and (plain := unseal(sealed, counter, not final)) is not None:
+                yield plain
             raise DamagedBackupError("The file is damaged or cut off.")
         if final and not plain and counter:
             raise DamagedBackupError("The file is damaged or cut off.")

@@ -38,6 +38,7 @@ from pdm_memory.io.backup import (
     open_backup,
 )
 from pdm_memory.storage.event_hash import _parse_iso
+from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
 from pdm_memory.storage.events import (
     EntityMentionRecord,
     EntityRecord,
@@ -46,7 +47,6 @@ from pdm_memory.storage.events import (
     event_insert_row,
     mention_insert_row,
 )
-from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
 from pdm_memory.storage.fields import (
     FieldMembershipRecord,
     RelationshipRecord,
@@ -473,7 +473,7 @@ class PreparedRestore:
         if os.path.lexists(destination):
             try:
                 existing = read_restore_info(destination, store_factory=self._factory)
-            except Exception:  # a store's own driver raises its own types
+            except Exception:  # noqa: BLE001 - a store's own driver raises its own types
                 existing = None
             if existing is not None and existing.backup_id == self._backup_id:
                 raise AlreadyRestoredError(existing)
@@ -552,11 +552,11 @@ class PreparedRestore:
         try:
             if driver is not None:
                 driver.close()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - must not hide the first error
             logger.warning("[PDM-Restore] could not close a temporary store: %s", type(error))
         _delete_store(self._temporary)
 
-    def __enter__(self) -> PreparedRestore:
+    def __enter__(self) -> PreparedRestore:  # noqa: PYI034 - typing.Self needs 3.11
         return self
 
     def __exit__(self, *_: object) -> None:

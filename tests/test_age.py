@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import zlib
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -106,8 +107,8 @@ def test_stream_vectors(name):
     pieces = []
 
     def consume():
-        for chunk in read_payload(source, bytes.fromhex(meta["file key"])):
-            pieces.append(chunk)
+        # extend keeps the chunks that arrive before a refusal
+        pieces.extend(read_payload(source, bytes.fromhex(meta["file key"])))
 
     if meta["expect"] == "success":
         consume()
@@ -155,7 +156,7 @@ BODY_START = HEADER_LENGTH + 16
 SEALED_CHUNK = CHUNK_SIZE + 16
 
 CUTS = (
-    [(start + end) // 2 for start, end in zip(LINE_ENDS, LINE_ENDS[1:])]
+    [(start + end) // 2 for start, end in pairwise(LINE_ENDS)]
     + [BODY_START]
     + [BODY_START + number * SEALED_CHUNK for number in (1, 2)]
     + [BODY_START + number * SEALED_CHUNK + SEALED_CHUNK // 2 for number in (0, 1, 2)]

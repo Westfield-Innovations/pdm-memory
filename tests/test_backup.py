@@ -102,7 +102,7 @@ def test_a_file_reads_back_with_its_manifest():
     with open_backup(io.BytesIO(out.getvalue()), SECRET) as reader:
         assert reader.header == written.header
         with pytest.raises(RuntimeError):
-            reader.manifest
+            _ = reader.manifest
         records = list(reader)
         assert reader.manifest == written
     assert [(r.data["id"], r.original_id) for r in records if r.type == "memory"] == [
