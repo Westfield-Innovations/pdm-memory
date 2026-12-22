@@ -22,6 +22,7 @@ from pdm_memory.storage.events import (
     AppendOnlyViolation,
     EntityMentionRecord,
     SourceEventRecord,
+    utc_now,
 )
 
 DSN = os.environ.get("PDM_TEST_POSTGRES_URL")
@@ -253,3 +254,68 @@ class TestSnapshotOnPostgres:
             assert sum(1 for _ in snapshot.rows("pdm_signatures", user)) == 5000
             assert list(snapshot.rows("pdm_relationships", user)) == []
         assert driver.count(user) == 5000
+
+
+class TestBackupFromPostgres:
+    def test_an_eventful_store_restores_as_it_was(self, driver, user, tmp_path):
+        from pdm_memory import Memory
+        from pdm_memory.io.backup import BackupCollection, new_recovery_secret, open_backup
+        from pdm_memory.io.restore import prepare_restore
+        from pdm_memory.io.store_backup import backup_store
+
+        secret = new_recovery_secret()
+        tags = ["jar", "colour", "kitchen"]
+        event = driver.save_source_event(make_event(user), payload="said")
+        alex = driver.resolve_or_create_entity(user=user, surface_form="Alex", field_id="work")
+        orion = driver.resolve_or_create_entity(user=user, surface_form="Orion", field_id="work")
+        driver.add_field_membership(user=user, entity_id=alex, field_id="work", role="lead")
+        driver.link(alex, orion, "leads", user=user)
+        old, new = f"{user}-old", f"{user}-new"
+        driver.save(SignatureRecord(
+            id=old, user=user, compressed_fact="the jar is red", intent_tags=tags,
+            metadata={"superseded_by": new},
+        ))
+        driver.delete(old, user=user)
+        driver.save(SignatureRecord(
+            id=new, user=user, compressed_fact="the jar is green", intent_tags=tags,
+            metadata={"supersedes": old, "revision": 2}, idempotency_key="once",
+        ))
+        driver.link_signature(new, source_event_id=event, primary_entity_id=alex, user=user)
+        driver.file_signature_in_field(user=user, signature_id=new, field_id="work")
+        driver.record_mention(EntityMentionRecord(
+            user=user, surface_form="Alex", source_event_id=event, signature_id=new,
+            entity_id=alex,
+        ))
+        driver.record_mention(EntityMentionRecord(
+            user=user, surface_form="Orion", signature_id=new, entity_id=orion,
+        ))
+        driver.save_coverage_gap(user, "sensor", utc_now(), utc_now())
+
+        def records(path):
+            with open(path, "rb") as source, open_backup(source, secret) as reader:
+                return [(item.type, item.data) for item in reader]
+
+        first = backup_store(
+            driver, tmp_path / "pg.pdmbackup", secret,
+            collections=[BackupCollection(user, user)],
+        )
+        assert set(first.counts[user]) == {
+            "drawer", "source_event", "entity", "memory_current", "memory_superseded",
+            "mention", "field_membership", "memory_field", "relationship", "coverage_gap",
+        }
+        with prepare_restore(tmp_path / "pg.pdmbackup", secret, tmp_path / "copy.db") as prepared:
+            prepared.commit()
+        with Memory(str(tmp_path / "copy.db"), user=user) as copy:
+            assert [row.compressed_fact for row in copy.history(new)] == ["the jar is red"]
+        with Memory(storage=driver, user=user) as original:
+            assert [row.id for row in original.history(new)] == [old]
+        from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
+
+        restored = EventfulSQLiteDriver(str(tmp_path / "copy.db"))
+        again = backup_store(
+            restored, tmp_path / "again.pdmbackup", secret,
+            collections=[BackupCollection(user, user)],
+        )
+        restored.close()
+        assert again.counts == first.counts
+        assert records(tmp_path / "again.pdmbackup") == records(tmp_path / "pg.pdmbackup")
