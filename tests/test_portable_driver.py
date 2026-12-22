@@ -284,5 +284,5 @@ def test_this_store_can_be_backed_up(driver, memory, tmp_path):
         new_recovery_secret(),
         collections=[BackupCollection("home", "Personal")],
     )
-    assert manifest.counts["home"]["memory"] == 1
+    assert manifest.counts["home"]["memory_current"] == 1
     assert b"the first fact" not in target.read_bytes()
