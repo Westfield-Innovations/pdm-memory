@@ -131,7 +131,6 @@ def _build(folder: Path, memory_key: str, store_id: uuid.UUID, collection: str) 
     connection = open_connection(
         database, derive_database_key(memory_key, store_id), mode="rwc"
     )
-    driver = None
     try:
         driver = PortableSQLiteDriver(str(database), connection)
         with driver.transaction():
@@ -186,9 +185,11 @@ def create_store(
     dbapi2 = sqlcipher()
     building = None
     try:
-        building = Path(
-            tempfile.mkdtemp(prefix=f".{folder.name}.creating-", dir=folder.parent)
-        )
+        temporary = folder.parent / f".{folder.name}.creating-{uuid.uuid4().hex}"
+        # Not mkdtemp: its 0o700 mode limits a Windows folder to the current user
+        # (Python 3.12.4 on), the rename keeps that, and another PC could not open it.
+        os.mkdir(temporary)
+        building = temporary
         _build(building, memory_key, store_id, collection)
         if folder.is_dir():
             folder.rmdir()  # Windows cannot rename over a folder

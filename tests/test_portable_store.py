@@ -622,3 +622,33 @@ def test_an_uncertain_save_closes_the_store(store_folder):
     assert open_elsewhere(store_folder) == "opened"
     with open_store(store_folder, KEY) as again:
         assert again.find_save(home, idempotency_key="unsure", text="maybe saved")
+
+
+def test_a_new_store_gets_the_usual_permissions_of_a_folder(tmp_path):
+    (tmp_path / "usual").mkdir()
+    create_store(tmp_path / "s", KEY)
+    assert (tmp_path / "s").stat().st_mode == (tmp_path / "usual").stat().st_mode
+
+
+def access_rules(path):
+    """What Windows says may be done with a path, without the path itself."""
+    done = subprocess.run(
+        ["icacls", str(path)], capture_output=True, text=True, check=True
+    )
+    listed = done.stdout.replace(str(path), "").splitlines()
+    return sorted(line.strip() for line in listed if ":(" in line)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access rules")
+def test_another_windows_user_can_open_a_new_store(tmp_path):
+    (tmp_path / "usual").mkdir()
+    (tmp_path / "usual" / "file").write_bytes(b"")
+    create_store(tmp_path / "s", KEY)
+    for made, usual in (
+        (tmp_path / "s", tmp_path / "usual"),
+        (tmp_path / "s" / "memory.pdmstore", tmp_path / "usual" / "file"),
+        (tmp_path / "s" / "store.json", tmp_path / "usual" / "file"),
+    ):
+        rules = access_rules(made)
+        assert rules and all("(I)" in rule for rule in rules)  # all from the parent
+        assert rules == access_rules(usual)
