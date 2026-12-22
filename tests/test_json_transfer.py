@@ -292,3 +292,14 @@ def test_the_cli_turns_an_unreadable_file_into_one_line(tmp_path, capsys):
         _cli(tmp_path, str(path))
     assert exit_info.value.code == 1
     assert "Import failed:" in capsys.readouterr().err
+
+
+def test_a_backup_file_points_to_restore(tmp_path):
+    from pdm_memory import Memory
+    from pdm_memory.io.backup import new_recovery_secret
+
+    with Memory(str(tmp_path / "s.db"), user="u") as mem:
+        mem.save("x", tags=["a", "b", "c"])
+        mem.backup(tmp_path / "b.pdmbackup", new_recovery_secret())
+        with pytest.raises(ValueError, match="pdm-cli restore"):
+            mem.import_json(tmp_path / "b.pdmbackup")

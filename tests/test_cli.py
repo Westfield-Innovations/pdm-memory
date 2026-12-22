@@ -1,5 +1,6 @@
 """Tests for CLI commands via argparse."""
 
+import re
 from io import StringIO
 from unittest.mock import patch
 
@@ -229,3 +230,132 @@ class TestCLIStandaloneVerify:
         )
         assert code == 2
         assert "TORSION" in output
+
+
+def run_cli_err(args: list, *, secret: str | None = None, answer: str = "y"):
+    """Run CLI with the hidden prompt and the question answered; also capture stderr."""
+    from pdm_memory.tools.cli import main
+
+    out, err = StringIO(), StringIO()
+    with patch("sys.argv", ["pdm-cli", "--user", "default"] + args), patch(
+        "sys.stdout", out
+    ), patch("sys.stderr", err), patch("getpass.getpass", return_value=secret), patch(
+        "builtins.input", return_value=answer
+    ):
+        try:
+            main()
+            return out.getvalue(), err.getvalue(), 0
+        except SystemExit as e:
+            return out.getvalue(), err.getvalue(), int(e.code or 0)
+
+
+class TestCLIBackup:
+    @staticmethod
+    def _store(tmp_path, *users):
+        from pdm_memory import Memory
+
+        db = str(tmp_path / "s.db")
+        for user in users or ("default",):
+            with Memory(store=db, user=user) as mem:
+                mem.save(f"memory of {user}", tags=["a", "b", "c"])
+        return db
+
+    def _backed_up(self, tmp_path):
+        out = tmp_path / "b.pdmbackup"
+        printed, _, code = run_cli_err(
+            ["backup", "--store", self._store(tmp_path), "--out", str(out)]
+        )
+        assert code == 0
+        return out, re.search(r"PDM(-[0-9A-Z]{4}){7}", printed)[0]
+
+    @staticmethod
+    def _two_collections(tmp_path):
+        from tests.restore_files import SECRET, file_of, two_collection_records
+
+        return file_of(
+            tmp_path / "f.pdmbackup", two_collection_records(), ("id1", "id2")
+        ), SECRET
+
+    def test_backup_prints_the_new_secret_once(self, tmp_path):
+        from pdm_memory.io.backup import verify_backup
+
+        out = tmp_path / "b.pdmbackup"
+        printed, _, code = run_cli_err(
+            ["backup", "--store", self._store(tmp_path), "--out", str(out)]
+        )
+        assert code == 0
+        found = [match[0] for match in re.finditer(r"PDM(-[0-9A-Z]{4}){7}", printed)]
+        assert len(found) == 1
+        lines = printed.splitlines()
+        at = next(index for index, line in enumerate(lines) if found[0] in line)
+        assert lines[at + 1] == "Write this down. Without it nobody can open this backup."
+        with open(out, "rb") as source:
+            assert verify_backup(source, found[0]).counts["default"]["memory_current"] == 1
+
+    def test_a_failed_backup_prints_no_secret(self, tmp_path):
+        out = tmp_path / "b.pdmbackup"
+        out.write_bytes(b"keep")
+        printed, errors, code = run_cli_err(
+            ["backup", "--store", self._store(tmp_path), "--out", str(out)]
+        )
+        assert code == 1 and "PDM-" not in printed + errors and out.read_bytes() == b"keep"
+
+    def test_backup_of_a_missing_store_creates_nothing(self, tmp_path):
+        printed, errors, code = run_cli_err(
+            ["backup", "--store", str(tmp_path / "typo.db"), "--out", str(tmp_path / "b")]
+        )
+        assert code == 1 and "typo.db" in errors and list(tmp_path.iterdir()) == []
+
+    def test_restore_shows_a_preview_and_asks(self, tmp_path):
+        out, secret = self._backed_up(tmp_path)
+        before = sorted(item.name for item in tmp_path.iterdir())
+        printed, _, code = run_cli_err(["restore", str(out)], secret=secret, answer="n")
+        assert code == 1
+        for part in ("Backup made ", "default", "1 current", "pdm-restored-", "guarded effects",
+                     "Memories you forgot after "):
+            assert part in printed
+        assert sorted(item.name for item in tmp_path.iterdir()) == before
+
+    def test_restore_with_yes_writes_the_default_name(self, tmp_path):
+        out, secret = self._backed_up(tmp_path)
+        printed, _, code = run_cli_err(["restore", str(out), "--yes"], secret=secret, answer="n")
+        assert code == 0
+        (copy,) = tmp_path.glob("pdm-restored-*.db")
+        assert "--user default" in printed and str(copy) in printed
+
+    def test_a_second_restore_finds_a_copy_under_the_default_name(self, tmp_path):
+        out, secret = self._two_collections(tmp_path)
+        _, _, code = run_cli_err(
+            ["restore", str(out), "--collection", "id1", "--yes"], secret=secret
+        )
+        assert code == 0
+        (copy,) = tmp_path.glob("pdm-restored-*-partial.db")
+        before = sorted(item.name for item in tmp_path.iterdir())
+        _, errors, code = run_cli_err(["restore", str(out), "--yes"], secret=secret)
+        assert code == 1 and str(copy) in errors and "already restored" in errors
+        assert sorted(item.name for item in tmp_path.iterdir()) == before
+
+    def test_a_partial_restore_says_so(self, tmp_path):
+        out, secret = self._two_collections(tmp_path)
+        printed, _, code = run_cli_err(
+            ["restore", str(out), "--collection", "id1", "--as-user", "me",
+             "--to", str(tmp_path / "mine.db"), "--yes"],
+            secret=secret,
+        )
+        assert code == 0 and "PARTIAL" in printed and "Work" in printed
+        assert "--user me" in printed
+
+    def test_no_option_takes_the_secret(self):
+        for command in ("backup", "restore"):
+            help_text, _, code = run_cli_err([command, "--help"])
+            assert code == 0
+            options = re.findall(r"--[a-z-]+", help_text)
+            assert not [name for name in options if "secret" in name or "pass" in name]
+
+    def test_a_wrong_secret_exits_1_with_the_fixed_message(self, tmp_path):
+        from pdm_memory.io.backup import new_recovery_secret
+
+        out, _ = self._backed_up(tmp_path)
+        _, errors, code = run_cli_err(["restore", str(out)], secret=new_recovery_secret())
+        assert code == 1
+        assert "This recovery secret does not open this file" in errors
