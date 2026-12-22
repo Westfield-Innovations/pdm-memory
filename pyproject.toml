@@ -44,6 +44,9 @@ postgres = [
 connector = [
     "mcp>=1.8",
 ]
+backup = [
+    "cryptography>=42",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -60,6 +63,8 @@ dev = [
     "mcp>=1.8",               # the connector suite is skipped without it
     "mypy>=1.10",
     "ruff==0.16.0",            # pinned: formatting differs between releases
+    "cryptography>=42",
+    "pyrage>=1.4",             # reads and writes backup files independently, in tests
 ]
 
 [project.scripts]
