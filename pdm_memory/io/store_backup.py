@@ -36,6 +36,7 @@ from pdm_memory.io.backup import (
 from pdm_memory.io.json_transfer import record_to_dict
 from pdm_memory.storage.base import BaseStorage, StoreSnapshot
 from pdm_memory.storage.event_hash import _parse_iso
+from pdm_memory.storage.portable_errors import StoreError
 from pdm_memory.storage.schema import mapping_to_record
 
 logger = logging.getLogger(__name__)
@@ -635,7 +636,8 @@ def backup_store(
             temporary.unlink(missing_ok=True)
         except OSError as failure:
             logger.warning("[PDM-Backup] could not remove a temporary file: %s", type(failure))
-        if isinstance(error, RuntimeError) and not entered:  # the driver's own refusal
+        refused = isinstance(error, RuntimeError) and not isinstance(error, StoreError)
+        if refused and not entered:  # the driver's own refusal
             raise BackupSourceError(
                 "A store cannot be backed up inside an open transaction. "
                 "Commit or roll it back first."

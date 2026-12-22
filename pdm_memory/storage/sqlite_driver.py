@@ -135,13 +135,14 @@ class SQLiteDriver(BaseStorage):
     """
 
     _CHUNK_SIZE = 500
+    _JOURNAL_MODE = "WAL"
 
     def __init__(self, db_path: str = "./pdm_memory.db", store_raw: bool = True) -> None:
         self.db_path = db_path
         self.store_raw = store_raw
         self._local = threading.local()
         conn = self._conn()
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(f"PRAGMA journal_mode={self._JOURNAL_MODE}")
         conn.executescript(SCHEMA_SQLITE)
         apply_sqlite_migrations(conn)
         conn.commit()

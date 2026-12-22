@@ -452,3 +452,20 @@ class TestGetMany:
     def test_get_many_empty_returns_empty_dict(self, driver):
         assert driver.get_many([], user="alice") == {}
 
+
+
+def test_an_ordinary_store_keeps_its_settings(tmp_path):
+    driver = SQLiteDriver(str(tmp_path / "plain.db"))
+    assert driver._conn().execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert driver._conn().execute("PRAGMA synchronous").fetchone()[0] == 1
+    driver.close()
+
+
+def test_a_subclass_can_choose_its_journal_mode(tmp_path):
+    class _PersistDriver(SQLiteDriver):
+        _JOURNAL_MODE = "PERSIST"
+
+    driver = _PersistDriver(str(tmp_path / "persist.db"))
+    assert driver._conn().execute("PRAGMA journal_mode").fetchone()[0] == "persist"
+    assert not (tmp_path / "persist.db-wal").exists()
+    driver.close()
