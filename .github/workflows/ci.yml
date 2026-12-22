@@ -123,6 +123,21 @@ jobs:
       - name: Run plugin tests
         run: node --experimental-strip-types --test plugins/tests/openclaw/*.test.mjs
 
+      # pdm_memory was installed above without extras.
+      - name: Check the install without extras
+        run: |
+          python - <<'PY'
+          import pdm_memory, pdm_memory.storage, pdm_memory.storage.drive_policy
+          from pdm_memory.storage.portable_driver import open_connection
+
+          try:
+              open_connection("memory.pdmstore", bytes(32), mode="rwc")
+          except ImportError as error:
+              assert "pdm-memory[portable]" in str(error), error
+          else:
+              raise SystemExit("sqlcipher3 is installed, so this checked nothing")
+          PY
+
   # File locks, paths and a killed program behave differently on Windows.
   portable-windows:
     name: Portable store (Windows)
