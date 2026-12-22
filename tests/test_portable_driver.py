@@ -22,7 +22,6 @@ from pdm_memory.storage.portable_driver import (
 )
 from pdm_memory.storage.portable_errors import (
     DiskFullError,
-    DriveUnsafeError,
     NotSavedError,
     SaveUncertainError,
     StoreInUseError,
@@ -286,7 +285,7 @@ def test_a_failed_save_outside_a_block_does_not_stop_the_next(driver, memory):
 def test_a_snapshot_reads_this_store_and_refuses_writes(driver, memory):
     with driver.read_snapshot() as snapshot:
         rows = list(snapshot.rows("pdm_signatures", "home"))
-        with pytest.raises(DriveUnsafeError):
+        with pytest.raises(RuntimeError, match="read only"):
             memory.save("not inside a snapshot", tags=["one", "two", "three"])
     assert [row["compressed_fact"] for row in rows] == ["the first fact"]
     with driver.transaction():

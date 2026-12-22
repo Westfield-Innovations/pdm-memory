@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from pdm_memory.storage.base import StoreSnapshot
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
 from pdm_memory.storage.portable_errors import (
     DiskFullError,
@@ -133,7 +134,7 @@ _READS = frozenset(
     trajectory unresolved_mentions update_source_event
     """.split()
 )
-_OWN_TURN = frozenset({"close", "read_snapshot", "transaction"})  # these take turns by themselves
+_OWN_TURN = frozenset({"close", "read_snapshot", "reading", "transaction"})  # these take turns by themselves
 _DONE = object()
 
 
@@ -188,6 +189,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         self.lost = False  # the drive stopped answering
         self._failed = False  # a write in the open transaction raised
         self._connection: Any | None = connection
+        self._reader: int | None = None  # the thread inside read_snapshot()
         # Held for one call, never while an application's own code runs.
         self._lock = threading.RLock()
         super().__init__(db_path=db_path)
@@ -200,6 +202,33 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         return self._connection
 
     @contextmanager
+    def _call(self) -> Generator[None]:
+        """The connection for one read, with errors as store errors."""
+        with self._lock:
+            try:
+                yield
+            except sqlcipher().Error as error:
+                raise self._noted(translate_error(error)) from None
+
+    def reading(self) -> bool:
+        """Whether this thread is inside read_snapshot()."""
+        return self._reader == threading.get_ident()
+
+    @contextmanager
+    def read_snapshot(self) -> Generator[StoreSnapshot]:
+        """
+        One unchanging view, for a backup. Other threads' calls wait until it ends.
+
+        It is refused while a transaction is open, and cannot be written through.
+        """
+        with self._lock, super().read_snapshot() as snapshot:
+            self._reader = threading.get_ident()
+            try:
+                yield snapshot
+            finally:
+                self._reader = None
+
+    @contextmanager
     def transaction(self) -> Generator[None]:
         """
         A block that is saved together or not at all.
@@ -209,6 +238,8 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         """
         dbapi2 = sqlcipher()
         with self._lock:
+            if self._reader is not None:  # the lock is held, so this is the reader
+                raise RuntimeError("a snapshot is read only")
             joined = bool(self._local.txn_depth)
             if not joined:
                 connection = self._conn()

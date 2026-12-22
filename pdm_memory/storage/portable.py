@@ -520,7 +520,7 @@ class PortableStore:
     ) -> None:
         self.store_id = store_id
         self.open_count = open_count
-        self.driver = driver  # for backup and restore
+        self.driver = driver  # for backup and restore; read and write through use()
         self._reserved: str | None = reserved
         self._lock = threading.Lock()  # one connection, one caller at a time
         self._holder: int | None = None  # the thread inside use()
@@ -534,7 +534,9 @@ class PortableStore:
     @contextmanager
     def _turn(self) -> Generator[None]:
         """The connection for one caller; a call from inside its own use() block has it."""
-        if self._holder == threading.get_ident():
+        # A thread reading a snapshot has the connection already. Waiting here for a
+        # block that is itself waiting for the snapshot would never end.
+        if self._holder == threading.get_ident() or self.driver.reading():
             yield
             return
         with self._lock:
@@ -556,7 +558,7 @@ class PortableStore:
             raise UnknownCollectionError()
 
     def collections(self) -> list[StoreCollection]:
-        with self._turn(), self.driver.transaction():
+        with self._turn(), self.driver._call():
             rows = self.driver._conn().execute(
                 "SELECT id, name, created_at FROM pdm_store_collections ORDER BY created_at, rowid"
             )
@@ -585,6 +587,8 @@ class PortableStore:
             raise RuntimeError(
                 "this thread is already inside a use() block of this store"
             )
+        if self.driver.reading():
+            raise RuntimeError("use() cannot be called inside a snapshot")
         with self._lock:
             self._holder = threading.get_ident()
             try:
@@ -604,7 +608,7 @@ class PortableStore:
         self, collection_id: str, *, idempotency_key: str, text: str
     ) -> str | None:
         """The id of a save whose outcome was uncertain, or None if it is not here."""
-        with self._turn(), self.driver.transaction():
+        with self._turn(), self.driver._call():
             self._require(collection_id)
             key = idempotency_key.strip()
             found = (
@@ -623,6 +627,8 @@ class PortableStore:
         """Release the store. A second call does nothing."""
         if self._holder == threading.get_ident():
             raise RuntimeError("close() cannot be called inside a use() block")
+        if self.driver.reading():
+            raise RuntimeError("close() cannot be called inside a snapshot")
         with self._lock:
             self._close()
 
@@ -631,7 +637,8 @@ class PortableStore:
             return
         try:
             if not self.driver.lost:
-                self._check_and_tidy()
+                with self.driver._lock:
+                    self._check_and_tidy()
         finally:
             try:
                 self.driver.close()

@@ -794,3 +794,67 @@ def test_a_memory_is_refused_after_its_block(store):
         raise KeyError("the app failed")
     with store.use(home) as memory:
         assert memory.count() == 1 and len(refused) == 1
+
+
+def start(target):
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_block_waits_for_a_snapshot_to_finish(store):
+    home = personal(store)
+    with store.use(home) as memory:
+        memory.save("before", tags=TAGS)
+    errors = []
+
+    def save():
+        try:
+            with store.use(home) as memory:
+                memory.save("after", tags=TAGS)
+        except Exception as error:  # noqa: BLE001 - collected for the assertion
+            errors.append(error)
+
+    with store.driver.read_snapshot() as snapshot:
+        assert len(list(snapshot.rows("pdm_signatures", home))) == 1
+        thread = start(save)
+        thread.join(0.3)
+        assert thread.is_alive()
+        # The one reading may still ask the store, though another caller is waiting.
+        assert [c.name for c in store.collections()] == ["Personal"]
+        assert store.find_save(home, idempotency_key="", text="before")
+        assert len(list(snapshot.rows("pdm_signatures", home))) == 1
+    thread.join(60)
+    assert not thread.is_alive() and errors == []
+    with store.use(home) as memory:
+        assert memory.count() == 2
+
+
+def test_a_snapshot_cannot_change_or_close_the_store(store):
+    home = personal(store)
+    with store.driver.read_snapshot():
+        for call in (lambda: store.create_collection("late"), store.close):
+            with pytest.raises(RuntimeError):
+                call()
+        with pytest.raises(RuntimeError, match="snapshot"), store.use(home):
+            pytest.fail("the block ran")
+    assert [c.name for c in store.collections()] == ["Personal"]
+
+
+def test_a_snapshot_is_refused_while_a_block_is_open(store):
+    refused = []
+
+    def snapshot():
+        try:
+            with store.driver.read_snapshot():
+                pass
+        except RuntimeError as error:
+            refused.append(error)
+
+    with store.use(personal(store)) as memory:
+        thread = start(snapshot)  # from a worker of the block, too: no waiting
+        thread.join(60)
+        assert not thread.is_alive() and len(refused) == 1
+        memory.save("kept", tags=TAGS)
+    with store.use(personal(store)) as memory:
+        assert memory.count() == 1
