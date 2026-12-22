@@ -289,13 +289,13 @@ def import_signatures_json(
     When ``skip_duplicates`` is True, skips rows whose id or fact hash already exist.
     When ``dry_run`` is True nothing is written; the counts are what a real run gives.
     """
-    with open(path, "rb") as source:
-        if source.read(len(_AGE_START)) == _AGE_START:
-            raise ValueError(
-                "This is an encrypted backup, not a JSON export. "
-                "Restore it with: pdm-cli restore <file>"
-            )
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    content = Path(path).read_bytes()  # once: a pipe cannot be opened again
+    if content.startswith(_AGE_START):
+        raise ValueError(
+            "This is an encrypted backup, not a JSON export. "
+            "Restore it with: pdm-cli restore <file>"
+        )
+    raw = json.loads(content.decode("utf-8"))
     fmt, raw_items = _detect_items(raw)
     items: list[Any] = raw_items
     saved = 0

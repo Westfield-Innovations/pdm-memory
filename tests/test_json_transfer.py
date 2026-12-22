@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
@@ -303,3 +305,21 @@ def test_a_backup_file_points_to_restore(tmp_path):
         mem.backup(tmp_path / "b.pdmbackup", new_recovery_secret())
         with pytest.raises(ValueError, match="pdm-cli restore"):
             mem.import_json(tmp_path / "b.pdmbackup")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_an_export_can_be_imported_from_a_pipe(mem, tmp_path):
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    records = [{"compressed_fact": "from a pipe", "intent_tags": ["a", "b", "c"]}]
+    text = json.dumps({"version": "1", "records": records})
+    writer = threading.Thread(target=pipe.write_text, args=(text,), daemon=True)
+    writer.start()
+    done: list = []
+    reader = threading.Thread(target=lambda: done.append(mem.import_json(pipe)), daemon=True)
+    reader.start()
+    reader.join(5)
+    if reader.is_alive():  # a second open waits for a second writer: let it end
+        pipe.write_text("{}")
+        reader.join(5)
+    assert mem.count() == 1
