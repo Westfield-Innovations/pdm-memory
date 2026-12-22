@@ -10,9 +10,9 @@ import pytest
 
 pytest.importorskip("sqlcipher3")
 
-from pdm_memory.storage import portable  # noqa: E402
-from pdm_memory.storage.portable import create_store, open_store  # noqa: E402
-from pdm_memory.storage.portable_errors import WrongKeyError  # noqa: E402
+from pdm_memory.storage import portable
+from pdm_memory.storage.portable import create_store, open_store
+from pdm_memory.storage.portable_errors import WrongKeyError
 
 KEY = "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S"
 ROWS = 2000
@@ -55,7 +55,9 @@ def store_folder(tmp_path):
 
 def child(script, folder):
     return subprocess.Popen(
-        [sys.executable, "-c", script, str(folder), KEY], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", script, str(folder), KEY],
+        stdout=subprocess.PIPE,
+        text=True,
     )
 
 
@@ -83,14 +85,21 @@ def test_a_kill_keeps_every_confirmed_save(store_folder, attempt):
 
     with open_store(store_folder, KEY) as store:
         home = store.collections()[0].id
-        kept = {row.compressed_fact for row in store.driver.list(user=home, limit=100_000)}
-        assert store.driver._conn().execute("PRAGMA cipher_integrity_check").fetchall() == []
+        kept = {
+            row.compressed_fact for row in store.driver.list(user=home, limit=100_000)
+        }
+        assert (
+            store.driver._conn().execute("PRAGMA cipher_integrity_check").fetchall()
+            == []
+        )
     assert confirmed <= kept
     assert len(kept - confirmed) <= 1
 
 
 @pytest.mark.parametrize("half_written_first_page", [False, True])
-def test_a_wrong_key_after_a_kill_changes_nothing(store_folder, half_written_first_page):
+def test_a_wrong_key_after_a_kill_changes_nothing(
+    store_folder, half_written_first_page
+):
     connection = raw_connection(store_folder)
     connection.execute("CREATE TABLE filler (text TEXT)")
     connection.executemany("INSERT INTO filler VALUES (?)", [("row " * 50,)] * ROWS)
@@ -114,6 +123,14 @@ def test_a_wrong_key_after_a_kill_changes_nothing(store_folder, half_written_fir
 
     with open_store(store_folder, KEY) as store:
         query = store.driver._conn().execute
-        assert query("SELECT count(*) FROM filler WHERE text = ?", ("row " * 50,)).fetchone()[0] == ROWS
-        assert query("SELECT 1 FROM sqlite_master WHERE name = 'half_done'").fetchone() is None
+        assert (
+            query(
+                "SELECT count(*) FROM filler WHERE text = ?", ("row " * 50,)
+            ).fetchone()[0]
+            == ROWS
+        )
+        assert (
+            query("SELECT 1 FROM sqlite_master WHERE name = 'half_done'").fetchone()
+            is None
+        )
         assert query("PRAGMA cipher_integrity_check").fetchall() == []

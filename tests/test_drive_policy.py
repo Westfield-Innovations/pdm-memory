@@ -9,7 +9,9 @@ GOOD = DriveFacts("removable", "exFAT", "usb", False, True, True, MIN_FREE_BYTES
 
 def test_a_usb_stick_and_an_inside_disk_are_allowed():
     assert check_drive(GOOD) is None
-    assert check_drive(replace(GOOD, kind="fixed", file_system="ntfs", bus="nvme")) is None
+    assert (
+        check_drive(replace(GOOD, kind="fixed", file_system="ntfs", bus="nvme")) is None
+    )
 
 
 @pytest.mark.parametrize(

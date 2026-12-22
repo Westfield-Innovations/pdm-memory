@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from typing_extensions import Self
+
 from pdm_memory.io.backup_errors import RecoverySecretError
 from pdm_memory.io.recovery_secret import new_recovery_secret, normalize_recovery_secret
 from pdm_memory.memory import Memory
@@ -60,7 +62,9 @@ _DATABASE_FILE = "memory.pdmstore"
 _FORMAT = "pdm-store"
 _FORMAT_VERSION = 1
 _JOURNAL_SUFFIX = "-journal"
-_NOT_READABLE = frozenset({11, 26})  # corrupt, not a database: what a wrong key looks like
+_NOT_READABLE = frozenset(
+    {11, 26}
+)  # corrupt, not a database: what a wrong key looks like
 
 # Databases open in this program. POSIX drops a process's locks when any handle of the
 # file is closed, so a second open must be refused before the file is touched.
@@ -123,7 +127,9 @@ def _insert_collection(driver: PortableSQLiteDriver, name: str) -> tuple[str, st
 def _build(folder: Path, memory_key: str, store_id: uuid.UUID, collection: str) -> None:
     """Make a whole, cleanly closed store in an empty folder."""
     database = folder / _DATABASE_FILE
-    connection = open_connection(database, derive_database_key(memory_key, store_id), mode="rwc")
+    connection = open_connection(
+        database, derive_database_key(memory_key, store_id), mode="rwc"
+    )
     driver = None
     try:
         driver = PortableSQLiteDriver(str(database), connection)
@@ -150,7 +156,8 @@ def _build(folder: Path, memory_key: str, store_id: uuid.UUID, collection: str) 
     # Written last: a folder with this file holds a finished database.
     with open(folder / _STORE_FILE, "x", encoding="utf-8") as out:
         json.dump(
-            {"format": _FORMAT, "version": _FORMAT_VERSION, "store_id": str(store_id)}, out
+            {"format": _FORMAT, "version": _FORMAT_VERSION, "store_id": str(store_id)},
+            out,
         )
         out.flush()
         os.fsync(out.fileno())
@@ -178,7 +185,9 @@ def create_store(
     dbapi2 = sqlcipher()
     building = None
     try:
-        building = Path(tempfile.mkdtemp(prefix=f".{folder.name}.creating-", dir=folder.parent))
+        building = Path(
+            tempfile.mkdtemp(prefix=f".{folder.name}.creating-", dir=folder.parent)
+        )
         _build(building, memory_key, store_id, collection)
         if folder.is_dir():
             folder.rmdir()  # Windows cannot rename over a folder
@@ -246,7 +255,9 @@ def _check_key(database: Path, database_key: bytes) -> None:
         if _code_of(error) not in _NOT_READABLE:
             raise
         if not (journal.is_file() and journal.stat().st_size):
-            raise (WrongKeyError() if _code_of(error) == 26 else StoreDamagedError()) from None
+            raise (
+                WrongKeyError() if _code_of(error) == 26 else StoreDamagedError()
+            ) from None
     # The first page may be half-written. Try the key where a rollback can do no harm.
     with tempfile.TemporaryDirectory() as folder:
         for source in (database, journal):
@@ -262,7 +273,9 @@ def _check_key(database: Path, database_key: bytes) -> None:
 def _read_meta(connection: Any) -> tuple[str, int, int]:
     """The store ID, schema version and open count kept inside the database."""
     try:
-        meta = dict(connection.execute("SELECT name, value FROM pdm_store_meta").fetchall())
+        meta = dict(
+            connection.execute("SELECT name, value FROM pdm_store_meta").fetchall()
+        )
         return meta["store_id"], int(meta["schema_version"]), int(meta["open_count"])
     except (KeyError, ValueError):
         raise StoreDamagedError() from None
@@ -273,7 +286,9 @@ def _read_meta(connection: Any) -> tuple[str, int, int]:
 
 
 def _set_meta(connection: Any, name: str, value: int) -> None:
-    connection.execute("UPDATE pdm_store_meta SET value = ? WHERE name = ?", (str(value), name))
+    connection.execute(
+        "UPDATE pdm_store_meta SET value = ? WHERE name = ?", (str(value), name)
+    )
 
 
 def _keep_a_copy(database: Path, version: int) -> None:
@@ -317,7 +332,9 @@ def _take_lock(
     accept_older_copy: bool,
 ) -> tuple[PortableSQLiteDriver, int]:
     """Check the inside, count this opening, keep the lock and bring the tables up to date."""
-    connection, version, open_count = _locked_connection(database, database_key, store_id)
+    connection, version, open_count = _locked_connection(
+        database, database_key, store_id
+    )
     try:
         older = last_open_count is not None and open_count < last_open_count
         if older and not accept_older_copy:
@@ -327,13 +344,17 @@ def _take_lock(
             connection.execute("PRAGMA journal_mode=DELETE")  # one whole file to copy
             connection.close()
             _keep_a_copy(database, version)
-            connection, _, count_now = _locked_connection(database, database_key, store_id)
+            connection, _, count_now = _locked_connection(
+                database, database_key, store_id
+            )
             if count_now != open_count:  # another program opened it while it was closed
                 raise StoreInUseError()
         open_count += 1
         _set_meta(connection, "open_count", open_count)
         connection.commit()  # exclusive locking mode keeps the lock from here
-        driver = PortableSQLiteDriver(str(database), connection)  # updates the SDK's tables
+        driver = PortableSQLiteDriver(
+            str(database), connection
+        )  # updates the SDK's tables
         if version < STORE_SCHEMA_VERSION:
             with driver.transaction():
                 _set_meta(connection, "schema_version", STORE_SCHEMA_VERSION)
@@ -415,7 +436,7 @@ class PortableStore:
         self._lock = threading.Lock()  # one connection, one caller at a time
         self._holder: int | None = None  # the thread inside use()
 
-    def __enter__(self) -> PortableStore:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -456,7 +477,9 @@ class PortableStore:
         Leaving the block without an error means saved. Blocks take turns and do not nest.
         """
         if self._holder == threading.get_ident():
-            raise RuntimeError("this thread is already inside a use() block of this store")
+            raise RuntimeError(
+                "this thread is already inside a use() block of this store"
+            )
         with self._lock:
             self._holder = threading.get_ident()
             try:
@@ -466,12 +489,18 @@ class PortableStore:
             finally:
                 self._holder = None
 
-    def find_save(self, collection_id: str, *, idempotency_key: str, text: str) -> str | None:
+    def find_save(
+        self, collection_id: str, *, idempotency_key: str, text: str
+    ) -> str | None:
         """The id of a save whose outcome was uncertain, or None if it is not here."""
         with self._turn(), self.driver.transaction():
             self._require(collection_id)
             key = idempotency_key.strip()
-            found = self.driver.find_by_idempotency_key(key, user=collection_id) if key else None
+            found = (
+                self.driver.find_by_idempotency_key(key, user=collection_id)
+                if key
+                else None
+            )
             if found is None:
                 # A save that repeats a text returns the first memory's id and keeps no key.
                 found = self.driver.find_by_hash(
@@ -506,13 +535,17 @@ class PortableStore:
         try:
             if connection.in_transaction:
                 connection.rollback()
-            damaged = bool(connection.execute("PRAGMA cipher_integrity_check").fetchall())
+            damaged = bool(
+                connection.execute("PRAGMA cipher_integrity_check").fetchall()
+            )
             quick = connection.execute("PRAGMA quick_check").fetchall()
             damaged = damaged or [row[0] for row in quick] != ["ok"]
         except dbapi2.Error as error:
             failure = translate_error(error)
             raise (
-                failure if isinstance(failure, StoreMissingError) else StoreDamagedError()
+                failure
+                if isinstance(failure, StoreMissingError)
+                else StoreDamagedError()
             ) from None
         if damaged:  # SQLite refuses to write once it has seen damage
             raise StoreDamagedError()

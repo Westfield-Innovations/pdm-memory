@@ -10,4 +10,6 @@ def test_every_error_has_its_own_code_and_message():
 
 
 def test_a_detail_replaces_the_message():
-    assert str(DriveUnsafeError("This is a network drive.")) == "This is a network drive."
+    assert (
+        str(DriveUnsafeError("This is a network drive.")) == "This is a network drive."
+    )

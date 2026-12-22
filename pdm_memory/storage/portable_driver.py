@@ -31,7 +31,9 @@ from pdm_memory.storage.portable_errors import (
 
 logger = logging.getLogger(__name__)
 
-_INSTALL_HINT = 'The portable store needs extra packages: pip install "pdm-memory[portable]"'
+_INSTALL_HINT = (
+    'The portable store needs extra packages: pip install "pdm-memory[portable]"'
+)
 _KEY_INFO = b"pdm-store/v1/database-key"
 _SETTINGS = (
     "locking_mode=EXCLUSIVE",
@@ -81,7 +83,9 @@ def derive_database_key(memory_key: str, store_id: uuid.UUID) -> bytes:
         from cryptography.hazmat.primitives.kdf.hkdf import HKDF
     except ImportError as error:
         raise ImportError(_INSTALL_HINT) from error
-    derivation = HKDF(algorithm=hashes.SHA256(), length=32, salt=store_id.bytes, info=_KEY_INFO)
+    derivation = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=store_id.bytes, info=_KEY_INFO
+    )
     return derivation.derive(memory_key.encode("ascii"))
 
 
@@ -116,7 +120,9 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
 
     def __init__(self, db_path: str, connection: Any) -> None:
         self.lost = False  # the drive stopped answering
-        self._failed = False  # a write in the current block failed, even if the caller hid it
+        self._failed = (
+            False  # a write in the current block failed, even if the caller hid it
+        )
         self._connection: Any | None = connection
         super().__init__(db_path=db_path)
 
@@ -186,7 +192,9 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         try:
             connection.commit()
         except dbapi2.Error as error:
-            refused = (getattr(error, "sqlite_errorcode", None) or 0) & 0xFF in _REFUSED_COMMIT
+            refused = (
+                getattr(error, "sqlite_errorcode", None) or 0
+            ) & 0xFF in _REFUSED_COMMIT
             self._undo(connection)
             if refused:
                 raise translate_error(error) from None
@@ -201,7 +209,9 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
     def _undo(self, connection: Any) -> None:
         try:
             connection.rollback()
-        except sqlcipher().Error:  # a drive that is gone cannot roll back; the journal does
+        except (
+            sqlcipher().Error
+        ):  # a drive that is gone cannot roll back; the journal does
             logger.debug("[PDM-Portable] rollback failed")
 
     def close(self) -> None:

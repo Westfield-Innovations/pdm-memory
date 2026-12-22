@@ -49,7 +49,9 @@ class StoreInUseError(StoreError):
 
 class StoreNewerError(StoreError):
     code = "store_newer_than_app"
-    message = "A newer version of PDM Memory made this memory. Update PDM Memory to open it."
+    message = (
+        "A newer version of PDM Memory made this memory. Update PDM Memory to open it."
+    )
 
 
 class StoreOlderCopyError(StoreError):
@@ -79,7 +81,9 @@ class NotSavedError(StoreError):
 
 class SaveUncertainError(StoreError):
     code = "save_uncertain"
-    message = "The drive stopped answering during a save. It may or may not have been saved."
+    message = (
+        "The drive stopped answering during a save. It may or may not have been saved."
+    )
 
 
 class UnknownCollectionError(StoreError):

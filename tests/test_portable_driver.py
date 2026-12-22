@@ -7,20 +7,20 @@ import pytest
 
 pytest.importorskip("sqlcipher3")
 
-from sqlcipher3 import dbapi2  # noqa: E402
+from sqlcipher3 import dbapi2
 
-from pdm_memory import Memory  # noqa: E402
-from pdm_memory.io.backup import BackupCollection  # noqa: E402
-from pdm_memory.io.recovery_secret import new_recovery_secret  # noqa: E402
-from pdm_memory.io.store_backup import backup_store  # noqa: E402
-from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver  # noqa: E402
-from pdm_memory.storage.portable_driver import (  # noqa: E402
+from pdm_memory import Memory
+from pdm_memory.io.backup import BackupCollection
+from pdm_memory.io.recovery_secret import new_recovery_secret
+from pdm_memory.io.store_backup import backup_store
+from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
+from pdm_memory.storage.portable_driver import (
     PortableSQLiteDriver,
     derive_database_key,
     open_connection,
     translate_error,
 )
-from pdm_memory.storage.portable_errors import (  # noqa: E402
+from pdm_memory.storage.portable_errors import (
     DiskFullError,
     NotSavedError,
     SaveUncertainError,
@@ -32,7 +32,9 @@ DATABASE_KEY = b"\x11" * 32
 
 
 def make_driver(path):
-    return PortableSQLiteDriver(str(path), open_connection(path, DATABASE_KEY, mode="rwc"))
+    return PortableSQLiteDriver(
+        str(path), open_connection(path, DATABASE_KEY, mode="rwc")
+    )
 
 
 @pytest.fixture()
@@ -53,9 +55,10 @@ def setting(driver, name):
 
 def test_the_database_key_never_changes():
     store_id = uuid.UUID("00000000-0000-4000-8000-000000000001")
-    assert derive_database_key(
-        "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S", store_id
-    ).hex() == "707192ef45d27a8fe12ae8cfc059dd5d4a59bcf50b312887a7a66a758449b416"
+    assert (
+        derive_database_key("PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S", store_id).hex()
+        == "707192ef45d27a8fe12ae8cfc059dd5d4a59bcf50b312887a7a66a758449b416"
+    )
 
 
 def test_settings(driver):
@@ -76,20 +79,31 @@ def test_nothing_readable_is_on_disk(driver, tmp_path):
 
 
 def _a_working_day(memory):
-    first = memory.save("Pump 4 seal is Viton", tags=["pump", "seal", "viton"], drawer="plant", p_magnitude=90)
+    first = memory.save(
+        "Pump 4 seal is Viton",
+        tags=["pump", "seal", "viton"],
+        drawer="plant",
+        p_magnitude=90,
+    )
     second = memory.save(
         "Order spare Viton seals",
         tags=["order", "seal", "viton"],
         rests_on=[first],
         p_magnitude=20,
     )
-    third = memory.save("The boiler room key hangs by the door", tags=["boiler", "key", "door"])
-    memory.save_many([{"text": "Line 2 runs at 60 Hz", "tags": ["line", "motor", "speed"]}])
+    third = memory.save(
+        "The boiler room key hangs by the door", tags=["boiler", "key", "door"]
+    )
+    memory.save_many(
+        [{"text": "Line 2 runs at 60 Hz", "tags": ["line", "motor", "speed"]}]
+    )
     memory.update(second, text="Order two spare Viton seals")
     memory.delete(third)
     return (
         [hit.text for hit in memory.recall("viton seal", k=5)],
-        sorted((drawer.domain, drawer.signature_count) for drawer in memory.list_drawers()),
+        sorted(
+            (drawer.domain, drawer.signature_count) for drawer in memory.list_drawers()
+        ),
         memory.count(),
         memory.explain(second).compressed_fact,
         len(memory._storage.links("home", [first, second], side="out")),
@@ -107,7 +121,9 @@ def test_a_second_thread_uses_the_same_connection(path):
     driver = make_driver(path)
     Memory(storage=driver, user="home").save("one fact", tags=["a", "b", "c"])
     seen = []
-    thread = threading.Thread(target=lambda: seen.append((driver._conn(), driver.count("home"))))
+    thread = threading.Thread(
+        target=lambda: seen.append((driver._conn(), driver.count("home")))
+    )
     thread.start()
     thread.join()
     assert seen == [(driver._conn(), 1)]
@@ -119,8 +135,10 @@ def test_a_second_thread_uses_the_same_connection(path):
         driver._conn()
 
 
-LONG_ITEMS = [{"text": f"fact {number} " * 40, "tags": ["one", "two", "three"]}
-              for number in range(400)]
+LONG_ITEMS = [
+    {"text": f"fact {number} " * 40, "tags": ["one", "two", "three"]}
+    for number in range(400)
+]
 IOERR_WRITE = 778
 FULL = 13
 
@@ -143,10 +161,9 @@ def memory(driver):
 
 def test_a_full_disk_saves_nothing_and_recovers(driver, memory):
     fill_the_disk(driver)
-    with pytest.raises(DiskFullError):
-        with driver.transaction():
-            for item in LONG_ITEMS:
-                memory.save(item["text"], tags=item["tags"])
+    with pytest.raises(DiskFullError), driver.transaction():
+        for item in LONG_ITEMS:
+            memory.save(item["text"], tags=item["tags"])
     assert memory.count() == 1
     make_room(driver)
     with driver.transaction():
@@ -156,19 +173,19 @@ def test_a_full_disk_saves_nothing_and_recovers(driver, memory):
 
 def test_a_hidden_disk_full_is_still_reported(driver, memory):
     fill_the_disk(driver)
-    with pytest.raises(NotSavedError):
-        with driver.transaction():
-            result = memory.save_many(LONG_ITEMS)  # returns errors, does not raise
+    with pytest.raises(NotSavedError), driver.transaction():
+        result = memory.save_many(LONG_ITEMS)  # returns errors, does not raise
     assert result["saved"] == 0 and memory.count() == 1
 
 
 def test_saves_after_a_hidden_disk_full_are_not_reported_saved(driver, memory):
     fill_the_disk(driver)
-    with pytest.raises(NotSavedError):
-        with driver.transaction():
-            memory.save_many(LONG_ITEMS)
-            make_room(driver)
-            memory.save("written after the block was cancelled", tags=["one", "two", "three"])
+    with pytest.raises(NotSavedError), driver.transaction():
+        memory.save_many(LONG_ITEMS)
+        make_room(driver)
+        memory.save(
+            "written after the block was cancelled", tags=["one", "two", "three"]
+        )
     assert memory.count() == 1
     with driver.transaction():
         memory.save("the next block works", tags=["one", "two", "three"])
@@ -211,20 +228,20 @@ class Failing:
 def test_an_insert_that_fails_alone_still_fails_the_block(driver, memory):
     # SQLite may undo one statement and keep the transaction; a caller can hide that too.
     real = driver._connection
-    with pytest.raises(NotSavedError):
-        with driver.transaction():
-            memory.save("kept by the transaction", tags=["one", "two", "three"])
-            driver._connection = Failing(real, code=FULL, statement="INSERT INTO pdm_signatures")
-            memory.save_many(LONG_ITEMS[:2])
-            driver._connection = real
+    with pytest.raises(NotSavedError), driver.transaction():
+        memory.save("kept by the transaction", tags=["one", "two", "three"])
+        driver._connection = Failing(
+            real, code=FULL, statement="INSERT INTO pdm_signatures"
+        )
+        memory.save_many(LONG_ITEMS[:2])
+        driver._connection = real
     assert memory.count() == 1
 
 
 def test_a_failure_during_commit_is_uncertain(driver, memory):
     driver._connection = Failing(driver._connection, code=IOERR_WRITE, commit=True)
-    with pytest.raises(SaveUncertainError):
-        with driver.transaction():
-            memory.save("maybe saved", tags=["one", "two", "three"])
+    with pytest.raises(SaveUncertainError), driver.transaction():
+        memory.save("maybe saved", tags=["one", "two", "three"])
     assert driver.lost is True
     with pytest.raises(StoreMissingError):
         memory.count()
@@ -234,9 +251,8 @@ def test_a_failure_before_commit_is_not_saved(driver, memory, path):
     driver._connection = Failing(
         driver._connection, code=IOERR_WRITE, statement="INSERT INTO pdm_signatures"
     )
-    with pytest.raises(StoreMissingError):
-        with driver.transaction():
-            memory.save("never written", tags=["one", "two", "three"])
+    with pytest.raises(StoreMissingError), driver.transaction():
+        memory.save("never written", tags=["one", "two", "three"])
     assert driver.lost is True
     driver.close()
     again = make_driver(path)
@@ -245,10 +261,9 @@ def test_a_failure_before_commit_is_not_saved(driver, memory, path):
 
 
 def test_an_error_in_the_block_undoes_the_block(driver, memory):
-    with pytest.raises(KeyError):
-        with driver.transaction():
-            memory.save("undone", tags=["one", "two", "three"])
-            raise KeyError("not the store's")
+    with pytest.raises(KeyError), driver.transaction():
+        memory.save("undone", tags=["one", "two", "three"])
+        raise KeyError("not the store's")
     assert memory.count() == 1
     with driver.transaction():
         memory.save("the next one", tags=["one", "two", "three"])
@@ -293,9 +308,17 @@ def test_this_store_can_be_backed_up(driver, memory, tmp_path):
 @pytest.mark.parametrize(
     ("code", "kind"),
     [
-        (13, "disk_full"), (5, "store_in_use"), (6, "store_in_use"), (8, "drive_unsafe"),
-        (1032, "store_missing"), (10, "store_missing"), (778, "store_missing"),
-        (14, "store_missing"), (11, "store_damaged"), (26, "store_damaged"), (1, "not_saved"),
+        (13, "disk_full"),
+        (5, "store_in_use"),
+        (6, "store_in_use"),
+        (8, "drive_unsafe"),
+        (1032, "store_missing"),
+        (10, "store_missing"),
+        (778, "store_missing"),
+        (14, "store_missing"),
+        (11, "store_damaged"),
+        (26, "store_damaged"),
+        (1, "not_saved"),
     ],
 )
 def test_each_sqlite_code_has_a_store_error_without_sql(code, kind):
@@ -309,8 +332,7 @@ def test_each_sqlite_code_has_a_store_error_without_sql(code, kind):
 def test_a_commit_that_is_refused_saves_nothing_and_keeps_the_store(driver, memory):
     real = driver._connection
     driver._connection = Failing(real, code=5, commit=True)
-    with pytest.raises(StoreInUseError):
-        with driver.transaction():
-            memory.save("refused", tags=["one", "two", "three"])
+    with pytest.raises(StoreInUseError), driver.transaction():
+        memory.save("refused", tags=["one", "two", "three"])
     driver._connection = real
     assert driver.lost is False and memory.count() == 1

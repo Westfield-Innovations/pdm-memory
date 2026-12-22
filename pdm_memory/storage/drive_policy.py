@@ -22,8 +22,12 @@ class DriveFacts:
     """What the operating system said. None means it did not answer."""
 
     kind: str | None = None  # "fixed", "removable", "network", "optical", "ramdisk"
-    file_system: str | None = None  # as Windows names it: "NTFS", "exFAT", "FAT32", "ReFS"
-    bus: str | None = None  # "usb", "sata", "ata", "nvme", "sd", "mmc", "sas", "scsi", "raid", "virtual"
+    file_system: str | None = (
+        None  # as Windows names it: "NTFS", "exFAT", "FAT32", "ReFS"
+    )
+    bus: str | None = (
+        None  # "usb", "sata", "ata", "nvme", "sd", "mmc", "sas", "scsi", "raid", "virtual"
+    )
     cloud_folder: bool | None = None
     lock_works: bool | None = None
     write_works: bool | None = None
@@ -33,7 +37,9 @@ class DriveFacts:
 def check_drive(facts: DriveFacts) -> str | None:
     """Why the drive is refused, or None. An unanswered question is a refusal."""
     if facts.kind == "network":
-        return "This is a network drive. Use a drive that is plugged into this computer."
+        return (
+            "This is a network drive. Use a drive that is plugged into this computer."
+        )
     if facts.kind not in _KINDS:
         return _OTHER_KIND
     if (facts.file_system or "").lower() not in _FILE_SYSTEMS:

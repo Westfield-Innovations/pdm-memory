@@ -16,19 +16,19 @@ import pytest
 
 pytest.importorskip("sqlcipher3")
 
-from pdm_memory import Memory  # noqa: E402
-from pdm_memory.storage import portable  # noqa: E402
-from pdm_memory.storage.drive_policy import DriveFacts  # noqa: E402
-from pdm_memory.storage.portable import (  # noqa: E402
+from pdm_memory import Memory
+from pdm_memory.storage import portable
+from pdm_memory.storage.drive_policy import DriveFacts
+from pdm_memory.storage.portable import (
     create_store,
     new_memory_key,
     open_store,
     read_store_id,
 )
-from pdm_memory.storage.portable_errors import (  # noqa: E402
+from pdm_memory.storage.portable_errors import (
+    DiskFullError,
     DriveUnsafeError,
     KeyMistypedError,
-    DiskFullError,
     StoreDamagedError,
     StoreExistsError,
     StoreInUseError,
@@ -43,7 +43,9 @@ from pdm_memory.storage.portable_errors import (  # noqa: E402
 KEY = "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S"
 
 # SHA-256 of the schema of a new store, by STORE_SCHEMA_VERSION.
-SCHEMA_FINGERPRINTS = {1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb"}
+SCHEMA_FINGERPRINTS = {
+    1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb"
+}
 
 
 @pytest.fixture()
@@ -58,7 +60,9 @@ def contents(folder):
 
 
 def test_a_new_memory_key_is_a_memory_key():
-    assert new_memory_key().startswith("PDMKEY-") and new_memory_key() != new_memory_key()
+    assert (
+        new_memory_key().startswith("PDMKEY-") and new_memory_key() != new_memory_key()
+    )
 
 
 @pytest.mark.parametrize("name", ["PDM Memory", "Mémoire #1 100%"])
@@ -134,8 +138,10 @@ def test_a_failure_halfway_leaves_nothing(tmp_path, monkeypatch):
         '{"format": "pdm-store", "version": 2, "store_id": "00000000-0000-4000-8000-000000000001"}',
         '{"format": "pdm-store", "version": true, "store_id": "00000000-0000-4000-8000-000000000001"}',
         '{"format": "pdm-store", "version": 1, "store_id": "nonsense"}',
-        '{"format": "pdm-store", "version": 1, "store_id": "00000000-0000-4000-8000-000000000001",'
-        ' "name": "x"}',
+        (
+            '{"format": "pdm-store", "version": 1, "name": "x",'
+            ' "store_id": "00000000-0000-4000-8000-000000000001"}'
+        ),
     ],
 )
 def test_a_store_file_that_is_not_the_format_is_damage(tmp_path, text):
@@ -157,7 +163,10 @@ def test_the_schema_has_not_changed_without_a_new_version(tmp_path):
         mode="ro&immutable=1",
     )
     statements = sorted(
-        row[0] for row in connection.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+        row[0]
+        for row in connection.execute(
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"
+        )
     )
     connection.close()
     fingerprint = hashlib.sha256("\n".join(statements).encode()).hexdigest()
@@ -190,7 +199,10 @@ except StoreError as error:
 def open_elsewhere(folder, key=KEY):
     """What a second program gets."""
     done = subprocess.run(
-        [sys.executable, "-c", OPENER, str(folder), key], capture_output=True, text=True, check=True
+        [sys.executable, "-c", OPENER, str(folder), key],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     return done.stdout.strip()
 
@@ -234,7 +246,10 @@ def test_a_missing_store_creates_nothing(tmp_path, monkeypatch):
     assert os.listdir(tmp_path) == []
     (tmp_path / "half").mkdir()
     (tmp_path / "half" / "store.json").write_text(
-        json.dumps({"format": "pdm-store", "version": 1, "store_id": str(uuid.uuid4())}), "utf-8"
+        json.dumps(
+            {"format": "pdm-store", "version": 1, "store_id": str(uuid.uuid4())}
+        ),
+        "utf-8",
     )
     with pytest.raises(StoreMissingError):
         open_store(tmp_path / "half", KEY)
@@ -271,7 +286,9 @@ def test_an_older_copy_is_noticed(store_folder):
     for _ in range(2):  # refusing does not count as an opening
         with pytest.raises(StoreOlderCopyError):
             open_store(store_folder, KEY, last_open_count=5)
-    with open_store(store_folder, KEY, last_open_count=5, accept_older_copy=True) as store:
+    with open_store(
+        store_folder, KEY, last_open_count=5, accept_older_copy=True
+    ) as store:
         assert store.open_count == 2
 
 
@@ -349,10 +366,9 @@ def test_collections_do_not_see_each_other(store):
 
 
 def test_a_block_is_saved_together_or_not_at_all(store):
-    with pytest.raises(KeyError):
-        with store.use(personal(store)) as memory:
-            memory.save("first of two", tags=TAGS)
-            raise KeyError("the app failed")
+    with pytest.raises(KeyError), store.use(personal(store)) as memory:
+        memory.save("first of two", tags=TAGS)
+        raise KeyError("the app failed")
     with store.use(personal(store)) as memory:
         assert memory.count() == 0
 
@@ -380,9 +396,8 @@ def test_blocks_from_many_threads_take_turns(store):
 def test_a_nested_block_is_refused(store):
     with store.use(personal(store)) as memory:
         memory.save("kept", tags=TAGS)
-        with pytest.raises(RuntimeError):
-            with store.use(personal(store)):
-                pass
+        with pytest.raises(RuntimeError), store.use(personal(store)):
+            pass
         with pytest.raises(RuntimeError):
             store.close()
         assert store.collections() and memory.count() == 1
@@ -402,19 +417,17 @@ def test_find_save_by_key_and_by_text(store):
         saved = memory.save(text, tags=TAGS, idempotency_key="first")
     with store.use(home) as memory:
         assert memory.save(text, tags=TAGS, idempotency_key="second") == saved
-    with pytest.raises(KeyError):
-        with store.use(home) as memory:
-            memory.save("never kept", tags=TAGS, idempotency_key="third")
-            raise KeyError
+    with pytest.raises(KeyError), store.use(home) as memory:
+        memory.save("never kept", tags=TAGS, idempotency_key="third")
+        raise KeyError
     assert store.find_save(home, idempotency_key="first", text="anything") == saved
     assert store.find_save(home, idempotency_key="second", text=f"  {text} ") == saved
     assert store.find_save(home, idempotency_key="third", text="never kept") is None
 
 
 def test_an_unknown_collection_is_refused(store):
-    with pytest.raises(UnknownCollectionError):
-        with store.use("no-such-collection"):
-            pytest.fail("the block ran")
+    with pytest.raises(UnknownCollectionError), store.use("no-such-collection"):
+        pytest.fail("the block ran")
     with pytest.raises(UnknownCollectionError):
         store.find_save("no-such-collection", idempotency_key="a", text="b")
     assert store.collections()
@@ -426,9 +439,8 @@ def test_a_closed_store_refuses_work(store):
     for call in (store.collections, lambda: store.create_collection("late")):
         with pytest.raises(StoreMissingError):
             call()
-    with pytest.raises(StoreMissingError):
-        with store.use(collection):
-            pytest.fail("the block ran")
+    with pytest.raises(StoreMissingError), store.use(collection):
+        pytest.fail("the block ran")
 
 
 def test_a_closed_store_is_one_file_and_free(store_folder):
@@ -449,16 +461,14 @@ def test_a_closed_store_is_one_file_and_free(store_folder):
     store.close()
     assert sorted(os.listdir(store_folder)) == ["memory.pdmstore", "store.json"]
     assert open_elsewhere(store_folder) == "opened"
-    with pytest.raises(StoreMissingError):
-        with store.use(collection):
-            pytest.fail("the block ran")
+    with pytest.raises(StoreMissingError), store.use(collection):
+        pytest.fail("the block ran")
 
 
 def test_damage_is_reported_and_the_store_still_closes(store_folder, tmp_path):
-    with open_store(store_folder, KEY) as store:
-        with store.use(personal(store)) as memory:
-            for number in range(200):
-                memory.save(f"fact {number} " * 40, tags=TAGS)
+    with open_store(store_folder, KEY) as store, store.use(personal(store)) as memory:
+        for number in range(200):
+            memory.save(f"fact {number} " * 40, tags=TAGS)
     database = store_folder / "memory.pdmstore"
     with open(database, "r+b") as out:
         out.seek(-4000, os.SEEK_END)
@@ -539,7 +549,9 @@ def test_an_existing_copy_is_kept(store_folder, monkeypatch):
     (store_folder / "memory.before-1.pdmstore").write_bytes(b"an earlier copy")
     monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
     open_store(store_folder, KEY).close()
-    assert (store_folder / "memory.before-1.pdmstore").read_bytes() == b"an earlier copy"
+    assert (
+        store_folder / "memory.before-1.pdmstore"
+    ).read_bytes() == b"an earlier copy"
 
 
 def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
@@ -559,9 +571,13 @@ def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
 def test_an_opening_during_an_update_stops_the_update(store_folder, monkeypatch):
     def opened_meanwhile(database, version):
         connection = portable.open_connection(
-            database, portable.derive_database_key(KEY, read_store_id(database.parent)), mode="rw"
+            database,
+            portable.derive_database_key(KEY, read_store_id(database.parent)),
+            mode="rw",
         )
-        connection.execute("UPDATE pdm_store_meta SET value = '9' WHERE name = 'open_count'")
+        connection.execute(
+            "UPDATE pdm_store_meta SET value = '9' WHERE name = 'open_count'"
+        )
         connection.commit()
         connection.close()
 
