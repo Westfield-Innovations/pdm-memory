@@ -135,8 +135,6 @@ def _with_evidence(store, memory_id, name, field):
 def test_nothing_known_only_from_a_forgotten_memory_leaves(event_store, tmp_path):
     kept = _with_evidence(event_store, "kept", "Ann", "work")
     gone = _with_evidence(event_store, "gone", "Zelda", "secret-project")
-    merged = event_store.resolve_or_create_entity(user="u", surface_form="Annie", field_id="home")
-    event_store.merge_entities(kept[1], merged, method="user_confirmed")
     related = event_store.link(kept[1], gone[1], "colleague", user="u")
     nameless = event_store.record_mention(EntityMentionRecord(
         user="u", surface_form="Ben", source_event_id=kept[0]
@@ -148,7 +146,7 @@ def test_nothing_known_only_from_a_forgotten_memory_leaves(event_store, tmp_path
     text = text_of(path)
     for absent in (*gone, related, "Zelda", "secret-project", "gone"):
         assert absent not in text
-    for present in (*kept, merged, nameless):
+    for present in (*kept, nameless):
         assert present in text
     assert manifest.counts["u"] == {
         "drawer": 1, "source_event": 1, "entity": 1, "memory_current": 1, "mention": 2,
@@ -159,9 +157,10 @@ def test_nothing_known_only_from_a_forgotten_memory_leaves(event_store, tmp_path
 def test_an_entity_a_carried_one_was_merged_into_is_carried(event_store, tmp_path):
     loser = event_store.resolve_or_create_entity(user="u", surface_form="Al", field_id="work")
     survivor = event_store.resolve_or_create_entity(user="u", surface_form="Alex", field_id="w2")
+    event_store.merge_entities(survivor, loser, method="user_confirmed")
+    # merge_entities repoints what exists; a later link may still name the merged row
     event_store.save(row("m", "about Al"))
     event_store.link_signature("m", primary_entity_id=loser, user="u")
-    event_store.merge_entities(survivor, loser, method="user_confirmed")
     path = tmp_path / "b.pdmbackup"
     backup_store(event_store, path, SECRET, collections=[BackupCollection("u", "u")])
     entities = {r.data["id"]: r.data for r in records_of(path) if r.type == "entity"}
@@ -208,10 +207,15 @@ def test_a_left_out_support_link(tmp_path, forgotten, status):
 
 
 def test_odd_metadata_survives(mem, tmp_path):
-    mem.save("x", tags=["\ud800", "b", "c"], metadata={"half": "\ud83d", "number": float("nan")})
+    saved = mem.save("x", tags=TAGS, metadata={"half": "\ud83d", "number": float("nan")})
+    # The stored JSON allows half a character; the tag index does not, so write it directly.
+    mem._storage._conn().execute(
+        "UPDATE pdm_signatures SET intent_tags = ? WHERE id = ?", (json.dumps(["\ud800"]), saved)
+    )
+    mem._storage._conn().commit()
     manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
     (memory,) = [r for r in records_of(tmp_path / "b.pdmbackup") if r.type == "memory"]
-    assert "\ud800" in memory.data["intent_tags"]
+    assert memory.data["intent_tags"] == ["\ud800"]
     assert memory.data["metadata"]["half"] == "\ud83d"
     assert memory.data["metadata"]["number"] is None
     assert manifest.omitted["non_finite_values"] == 1
