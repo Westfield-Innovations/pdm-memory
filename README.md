@@ -1244,6 +1244,34 @@ Four tools:
 
 It runs over stdio by default. `PDM_CONNECTOR_TRANSPORT=streamable-http` serves it at `http://127.0.0.1:8000/mcp` instead, on this machine only. `python -m pdm_memory.connector` works too. If it can't start (no `PDM_STORE`, a wrong path, no token for the cloud store), it says why on stderr and exits.
 
+### Encrypted portable store
+
+A folder holding one encrypted memory, which can be carried to another computer on a USB drive. It never uses the cloud.
+
+```bash
+pip install "pdm-memory[portable]"
+```
+
+```python
+from pdm_memory.storage.portable import create_store, new_memory_key, open_store
+
+memory_key = new_memory_key()   # PDMKEY-XXXX-...
+# Show the key to the person now and have them write it down. It is stored nowhere.
+create_store("./PDM Memory", memory_key)
+
+with open_store("./PDM Memory", memory_key) as store:
+    personal = store.collections()[0]
+    with store.use(personal.id) as memory:
+        memory.save("The stop valve is under the stairs", tags=["home", "water", "valve"])
+    # Leaving the block without an error means saved.
+```
+
+- **Losing the key loses the memory.** There is no reset.
+- A `use` block is saved together or not at all. If it raises `SaveUncertainError`, the drive stopped answering during the save: reopen the store and ask `store.find_save(...)`, which needs the `idempotency_key` the save was given.
+- One program has a store open at a time. Errors are `StoreError` subclasses with a stable `code`.
+- Copy or move the folder only while the store is closed. File sizes and times stay visible; nothing else is readable without the key.
+- The database is encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) through `sqlcipher3`, used under its BSD-style licence. An application that ships it must show [that licence notice](https://www.zetetic.net/sqlcipher/license/).
+
 ---
 
 ## 📖 API Reference
