@@ -22,7 +22,7 @@ from pdm_memory.storage.portable_errors import (  # noqa: E402
 KEY = "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S"
 
 # SHA-256 of the schema of a new store, by STORE_SCHEMA_VERSION.
-SCHEMA_FINGERPRINTS = {1: ""}
+SCHEMA_FINGERPRINTS = {1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb"}
 
 
 @pytest.fixture()

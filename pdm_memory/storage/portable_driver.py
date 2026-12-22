@@ -66,7 +66,7 @@ def translate_error(error: Exception) -> StoreError:
     return _ERRORS.get(code & 0xFF, NotSavedError)()
 
 
-def _sqlcipher() -> Any:
+def sqlcipher() -> Any:
     try:
         from sqlcipher3 import dbapi2
     except ImportError as error:
@@ -87,7 +87,7 @@ def derive_database_key(memory_key: str, store_id: uuid.UUID) -> bytes:
 
 def open_connection(path: str | Path, database_key: bytes, *, mode: str) -> Any:
     """Open the database. ``mode`` is the end of the URI: ro&immutable=1, rw or rwc."""
-    dbapi2 = _sqlcipher()
+    dbapi2 = sqlcipher()
     # Not resolve(): it turns a mapped Windows drive into a network path.
     uri = f"{Path(path).absolute().as_uri()}?mode={mode}"
     connection = dbapi2.connect(
@@ -137,7 +137,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
                 yield
             return
         connection = self._conn()
-        dbapi2 = _sqlcipher()
+        dbapi2 = sqlcipher()
         try:
             if connection.in_transaction:  # left by a write that failed outside a block
                 connection.rollback()
@@ -164,7 +164,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
 
     @contextmanager
     def _inner_transaction(self) -> Generator[None]:
-        dbapi2 = _sqlcipher()
+        dbapi2 = sqlcipher()
         try:
             with super().transaction():
                 yield
@@ -175,7 +175,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
             raise
 
     def _commit(self, connection: Any) -> None:
-        dbapi2 = _sqlcipher()
+        dbapi2 = sqlcipher()
         try:
             if self._failed or self.lost:
                 raise NotSavedError()
@@ -201,7 +201,7 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
     def _undo(self, connection: Any) -> None:
         try:
             connection.rollback()
-        except _sqlcipher().Error:  # a drive that is gone cannot roll back; the journal does
+        except sqlcipher().Error:  # a drive that is gone cannot roll back; the journal does
             logger.debug("[PDM-Portable] rollback failed")
 
     def close(self) -> None:
