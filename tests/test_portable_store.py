@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import io
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from pdm_memory.storage.portable_errors import (
     DiskFullError,
     DriveUnsafeError,
     KeyMistypedError,
+    NotSavedError,
     SaveUncertainError,
     StoreDamagedError,
     StoreExistsError,
@@ -124,9 +126,98 @@ def test_a_failure_halfway_leaves_nothing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "replace", fail)
     monkeypatch.setattr(os, "rename", fail)
-    with pytest.raises(OSError, match="went away"):
+    with pytest.raises(NotSavedError):
         create_store(tmp_path / "s", KEY)
     assert os.listdir(tmp_path) == []
+
+
+def test_a_missing_parent_folder_is_a_store_error(tmp_path):
+    with pytest.raises(StoreMissingError):
+        create_store(tmp_path / "no" / "s", KEY)
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        (errno.EACCES, DriveUnsafeError),
+        (errno.EROFS, DriveUnsafeError),
+        (errno.ENOSPC, DiskFullError),
+        (errno.EIO, StoreMissingError),
+    ],
+)
+def test_a_folder_that_cannot_be_made_is_a_store_error(
+    tmp_path, monkeypatch, code, kind
+):
+    def refuse(*args, **kwargs):
+        raise OSError(code, "refused")
+
+    monkeypatch.setattr(os, "mkdir", refuse)
+    with pytest.raises(kind):
+        create_store(tmp_path / "s", KEY)
+
+
+def test_a_link_is_not_made_into_a_store(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    with pytest.raises(StoreExistsError):
+        create_store(tmp_path / "link", KEY)
+    assert (tmp_path / "link").is_symlink() and os.listdir(tmp_path / "real") == []
+
+
+def test_a_rename_that_fails_leaves_the_empty_folder(tmp_path, monkeypatch):
+    def refuse(*args):
+        raise PermissionError(errno.EACCES, "in use")
+
+    (tmp_path / "mine").mkdir()
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(DriveUnsafeError):
+        create_store(tmp_path / "mine", KEY)
+    assert os.listdir(tmp_path) == ["mine"] and os.listdir(tmp_path / "mine") == []
+
+
+@pytest.mark.parametrize("name", ["store.json", "memory.pdmstore"])
+def test_no_permission_is_not_reported_as_missing(store_folder, monkeypatch, name):
+    real_stat, real_open = os.stat, open
+
+    def refuse(path):
+        if str(path).endswith(name):
+            raise PermissionError(errno.EACCES, "denied")
+
+    def stat(path, *args, **kwargs):
+        refuse(path)
+        return real_stat(path, *args, **kwargs)
+
+    def opened(path, *args, **kwargs):
+        refuse(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr("builtins.open", opened)
+    monkeypatch.setattr(io, "open", opened)
+    with pytest.raises(DriveUnsafeError):
+        open_store(store_folder, KEY)
+
+
+@pytest.mark.parametrize(
+    ("path", "network"),
+    [
+        (r"\\server\share\PDM Memory", True),
+        ("//server/share/PDM Memory", True),
+        (r"\\?\UNC\server\share", True),
+        (r"\\?\C:\PDM Memory", False),
+        (r"E:\PDM Memory", False),
+    ],
+)
+def test_a_network_path_is_recognised(path, network):
+    assert portable._is_network_path(path) is network
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows network paths")
+def test_a_network_path_is_refused_without_drive_facts():
+    for call in (create_store, open_store):
+        with pytest.raises(DriveUnsafeError, match="network"):
+            call(r"\\localhost\no-such-share\PDM Memory", KEY)
 
 
 @pytest.mark.parametrize(

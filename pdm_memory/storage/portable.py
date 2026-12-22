@@ -11,10 +11,12 @@ notice any application that ships it must show.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import shutil
+import stat
 import tempfile
 import threading
 import uuid
@@ -42,8 +44,10 @@ from pdm_memory.storage.portable_errors import (
     DiskFullError,
     DriveUnsafeError,
     KeyMistypedError,
+    NotSavedError,
     SaveUncertainError,
     StoreDamagedError,
+    StoreError,
     StoreExistsError,
     StoreInUseError,
     StoreMissingError,
@@ -72,6 +76,39 @@ _NOT_READABLE = frozenset(
 _open_databases: set[str] = set()
 _open_databases_lock = threading.Lock()
 
+_NOT_ALLOWED = "This computer does not allow that on this drive or folder."
+_OS_ERRORS: dict[int, type[StoreError]] = {
+    errno.ENOSPC: DiskFullError,
+    errno.EDQUOT: DiskFullError,
+    errno.ENOENT: StoreMissingError,
+    errno.ENOTDIR: StoreMissingError,
+    errno.EIO: StoreMissingError,
+    errno.ENODEV: StoreMissingError,
+    errno.ENXIO: StoreMissingError,
+    errno.EEXIST: StoreExistsError,
+    errno.ENOTEMPTY: StoreExistsError,
+}
+
+
+def _os_error(error: OSError, otherwise: type[StoreError]) -> StoreError:
+    """The store error for a refusal by the operating system."""
+    if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return DriveUnsafeError(_NOT_ALLOWED)
+    return _OS_ERRORS.get(error.errno or 0, otherwise)()
+
+
+def _is_network_path(path: str) -> bool:
+    """Whether a Windows path names a share, ``\\\\server\\share``."""
+    path = path.replace("/", "\\").upper()
+    if path.startswith(("\\\\?\\", "\\\\.\\")):  # the long form of a path
+        return path[4:].startswith("UNC\\")
+    return path.startswith("\\\\")
+
+
+def _is_link(path: Path) -> bool:
+    junction = getattr(os.path, "isjunction", None)  # Python 3.12 on
+    return path.is_symlink() or bool(junction and junction(path))
+
 
 def new_memory_key() -> str:
     return new_recovery_secret(label=KEY_LABEL)
@@ -82,6 +119,12 @@ def _normalized_key(memory_key: str) -> str:
         return normalize_recovery_secret(memory_key, label=KEY_LABEL)
     except RecoverySecretError:
         raise KeyMistypedError() from None
+
+
+def _check_network_path(folder: Path, drive_facts: DriveFacts | None) -> None:
+    """A share is refused even when nobody asked Windows about the drive."""
+    if drive_facts is None and os.name == "nt" and _is_network_path(str(folder)):
+        _check_drive_facts(DriveFacts(kind="network"))
 
 
 def _check_drive_facts(drive_facts: DriveFacts | None) -> None:
@@ -102,8 +145,8 @@ def read_store_id(folder: str | Path) -> uuid.UUID:
     try:
         with open(Path(folder) / _STORE_FILE, "rb") as source:
             data = source.read(1024)
-    except OSError:
-        raise StoreMissingError() from None
+    except OSError as error:
+        raise _os_error(error, StoreMissingError) from None
     try:
         info = json.loads(data.decode("utf-8"))
         store_id = uuid.UUID(info["store_id"])
@@ -179,12 +222,17 @@ def create_store(
     collection = _collection_name(collection)
     _check_drive_facts(drive_facts)
     folder = Path(folder).absolute()
-    if os.path.lexists(folder) and (not folder.is_dir() or any(folder.iterdir())):
-        raise StoreExistsError()
+    _check_network_path(folder, drive_facts)
     store_id = uuid.uuid4()
     dbapi2 = sqlcipher()
     building = None
+    removed = False
     try:
+        if os.path.lexists(folder):
+            if _is_link(folder):
+                raise StoreExistsError("This is a link. Choose a real folder.")
+            if not folder.is_dir() or any(folder.iterdir()):
+                raise StoreExistsError()
         temporary = folder.parent / f".{folder.name}.creating-{uuid.uuid4().hex}"
         # Not mkdtemp: its 0o700 mode limits a Windows folder to the current user
         # (Python 3.12.4 on), the rename keeps that, and another PC could not open it.
@@ -193,14 +241,18 @@ def create_store(
         _build(building, memory_key, store_id, collection)
         if folder.is_dir():
             folder.rmdir()  # Windows cannot rename over a folder
+            removed = True
         os.replace(building, folder)
     except BaseException as error:
         if building is not None:
             shutil.rmtree(building, ignore_errors=True)
+        if removed:  # the person's own empty folder goes back
+            with contextlib.suppress(OSError):
+                os.mkdir(folder)
         if isinstance(error, dbapi2.Error):
             raise translate_error(error) from None
-        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-            raise DiskFullError() from None
+        if isinstance(error, OSError):
+            raise _os_error(error, NotSavedError) from None
         raise
     return store_id
 
@@ -378,6 +430,7 @@ def open_store(
     """Unlock a store and become its only writer. No call here creates a file in it."""
     memory_key = _normalized_key(memory_key)
     folder = Path(folder).absolute()
+    _check_network_path(folder, drive_facts)
     database = folder / _DATABASE_FILE
     reserved = _reserve(database)
     try:
@@ -385,8 +438,11 @@ def open_store(
         if expected_store_id is not None and store_id != expected_store_id:
             raise WrongStoreError()
         _check_drive_facts(drive_facts)
-        if not database.is_file():
-            raise StoreMissingError()
+        try:
+            if not stat.S_ISREG(os.stat(database).st_mode):
+                raise StoreMissingError()
+        except OSError as error:
+            raise _os_error(error, StoreMissingError) from None
         dbapi2 = sqlcipher()
         database_key = derive_database_key(memory_key, store_id)
         try:
@@ -397,8 +453,7 @@ def open_store(
         except dbapi2.Error as error:
             raise translate_error(error) from None
         except OSError as error:
-            kind = DiskFullError if error.errno == errno.ENOSPC else StoreMissingError
-            raise kind() from None
+            raise _os_error(error, StoreMissingError) from None
     except BaseException:
         _release(reserved)
         raise
