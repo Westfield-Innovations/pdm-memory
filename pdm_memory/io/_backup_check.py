@@ -419,13 +419,15 @@ class RecordChecker:
                 kind = {"superseded_by": "next", "supersedes": "prev"}.get(key, "ref")
                 self._refer(own, target, data[key], collection, kind)
         if record_type == "memory":
-            for named in metadata_references(data["metadata"]):
+            for named in dict.fromkeys(metadata_references(data["metadata"])):
                 self._refer(own, "memory", named, collection, "ref")
-        if len(self._rows) >= _BATCH or len(self._refs) >= _BATCH:
+        if len(self._rows) >= _BATCH:
             self._flush()
 
     def _refer(self, own: bytes, target: str, row_id: str, collection: str, kind: str) -> None:
         self._refs.append((own, target, id_digest(target, row_id), collection, kind))
+        if len(self._refs) >= _BATCH:  # one record may name very many
+            self._flush()
 
     def _flush(self) -> None:
         try:

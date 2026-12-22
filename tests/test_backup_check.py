@@ -154,3 +154,24 @@ def test_a_bad_record_is_invalid_and_is_not_quoted(record):
 def test_broken_references_and_history_are_invalid(records):
     with pytest.raises(InvalidBackupError):
         check(*records)
+
+
+def test_one_records_references_are_stored_once_and_in_batches(monkeypatch):
+    held, flush = [], RecordChecker._flush
+
+    def watching(self):
+        held.append(len(self._refs))
+        flush(self)
+
+    monkeypatch.setattr(RecordChecker, "_flush", watching)
+    named = [f"n{number}" for number in range(2_500)]
+    checker = RecordChecker(["c"])
+    try:
+        checker.add(*memory("m", metadata={"rests_on": named * 4, "contrary_to": named[0]}))
+        for name in named:
+            checker.add(*memory(name))
+        assert checker.finish()["c"]["memory_current"] == 2_501
+        assert checker._db.execute("SELECT COUNT(*) FROM refs").fetchone() == (2_500,)
+    finally:
+        checker.close()
+    assert max(held) <= 1_000
