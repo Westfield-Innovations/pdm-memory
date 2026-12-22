@@ -121,6 +121,13 @@ Inside the database, two added tables:
 
 A collection is a `Memory` with `user=<collection id>`. Every existing query already filters on it, so one collection cannot see another's text, counts or drawers.
 
+### Creating
+
+- The store is built in a hidden folder `.<name>.creating-<random>` beside its place and renamed when it is whole, then the parent folder is flushed where the system allows (not Windows).
+- That folder is made with the default permissions, not `tempfile.mkdtemp`: from Python 3.12.4 mkdtemp limits a Windows folder to the current user, the rename would keep that, and another computer's user could not open the drive.
+- A killed create can leave the hidden folder. A later create of the same name removes it only if it has that exact name, holds nothing but store files and has not changed for an hour.
+- A link is refused. A network path (`\\server\share`) is refused even when no drive facts are given. Operating-system refusals are reported as store errors, and an empty folder the person chose stays if creating fails.
+
 ### The memory key
 
 - Generated, never chosen: 130 random bits, shown as 26 characters plus 2 check characters in the format #68 defines, with a different label. Whichever of the two is built first adds that helper; the other reuses it. The person writes it down when creating the memory and types it once on each new computer.
@@ -135,23 +142,24 @@ A collection is a `Memory` with `user=<collection id>`. Every existing query alr
 1. Read `store.json`. Check it matches the expected store ID.
 2. Check the drive facts against the policy (part 3 collects them; the policy itself is plain code, tested everywhere).
 3. The database file must exist. No open call may create one. **Only Create makes a file, and Create refuses a folder that already has one.**
-4. Check the key without writing. Open with `mode=ro&immutable=1`, set the key and read one row. A wrong key stops here.
+4. Check the key without writing. Open with `mode=ro&immutable=1`, set the key and `cipher_compatibility = 4` (so the format does not follow a build's defaults), and read one row. A wrong key stops here. Damage to the first page looks the same as a wrong key, so the message says it may be either. A file that is not a whole number of 4096-byte pages, with no journal to explain it, is reported as damaged.
    - A plain open is not safe for this. After a crash, SQLite rolls back the leftover journal before it notices the key is wrong. Probe: the wrong key was refused, but the file had changed (the right key still opened it, intact). With `immutable=1`, database and journal stayed identical.
    - If this read fails and a leftover journal exists, the first page itself may be half-written. Copy both files, still encrypted, to a temporary folder on the computer, try the key there, and touch the original only if it works.
    - Then connect normally with `mode=rw`.
 5. Check the store ID inside equals the one outside, and `schema_version` is not higher than this app's.
 6. Take the lock: `locking_mode=EXCLUSIVE` and one small write (`open_count + 1`). This proves the drive accepts writes, and holds the only writer's place until close. A second opener gets "database is locked" (probe).
-7. Run SDK schema updates only if needed, after copying the closed file to `memory.before-<version>.pdmstore`. If there is no room for the copy, do not update.
+7. Run SDK schema updates only if needed, after copying the closed file to `memory.before-<version>.pdmstore`. That first copy is never overwritten: if it exists, because an earlier update failed, the current file is copied to `memory.before-<version>.open-<open count>.pdmstore`. The copies stay in the folder and still hold memories deleted later; the person may remove them once the update works. If there is no room for the copy, do not update.
 
 `open_count` is also remembered on each computer. A lower number than last time means this is an older copy of the drive, and the person is told before anything is saved.
 
 ### Writing
 
-- One connection, one caller at a time. Other threads wait for a lock. This removes the per-thread connections that `close()` misses.
+- One connection. Each driver call has it to itself, and `use()` blocks take turns. This removes the per-thread connections that `close()` misses.
 - `journal_mode=PERSIST`, `synchronous=EXTRA`, `temp_store=MEMORY`.
-- A save is one transaction, including tags and links. "Saved" is returned only after the commit returns.
-- Any error rolls back before the next piece of work.
-- SQLite can cancel a whole transaction itself when the disk is full, and some SDK calls (`save_many`) catch that error and carry on. The store checks that its transaction is still open before it commits; otherwise it reports the save as failed. Probe: without this check, a commit after a full disk succeeds and saves nothing.
+- A transaction belongs to the connection. A worker thread started inside a block and using the block's `memory` joins the block; the driver's lock is held for one call, never for a whole block, so such workers cannot deadlock it. They must finish before the block ends, and must not call the store itself. A block's `memory` refuses to work after the block.
+- A block is saved together or not at all. **Once any write in it raises, even where the app or the SDK caught the error, nothing from the block is saved and leaving it raises.** A write outside a block is its own transaction, so no memory is ever stored in part. "Saved" is returned only after the commit returns.
+- A snapshot (backup) and a block exclude each other: a block waits for a snapshot to end; a snapshot is refused while a block is open.
+- SQLite can cancel a whole transaction itself when the disk is full. The store checks that its transaction is still open before it commits; otherwise it reports the save as failed. Probe: without this check, a commit after a full disk succeeds and saves nothing.
 - Every save carries an `idempotency_key`, which the SDK already supports, so an uncertain one can be looked up later. A save that matches an existing text returns that memory's id instead, so the lookup also checks the text's hash.
 - Results are `saved`, `not saved` (rolled back, for example a full disk) or `uncertain` (the drive failed during the commit). `uncertain` closes the store.
 
@@ -167,7 +175,7 @@ Stop new work, finish the current piece, run `cipher_integrity_check` and `quick
 
 ### Errors
 
-Each has a stable code and a plain message: `wrong_key`, `key_mistyped`, `store_missing`, `store_exists`, `wrong_store`, `store_in_use`, `store_newer_than_app`, `store_older_copy`, `store_damaged`, `drive_unsafe`, `disk_full`, `not_saved`, `save_uncertain`, `unknown_collection`. SQLCipher's own errors never escape the driver.
+Each has a stable code and a plain message: `wrong_key`, `key_mistyped`, `store_missing`, `store_exists`, `wrong_store`, `store_in_use`, `store_newer_than_app`, `store_older_copy`, `store_damaged`, `drive_unsafe`, `disk_full`, `not_saved`, `save_uncertain`, `unknown_collection`. SQLCipher's own errors never escape the driver: reads, writes and snapshots translate them, and record that the drive was lost.
 
 ---
 
