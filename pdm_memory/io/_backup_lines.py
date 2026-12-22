@@ -37,7 +37,7 @@ class BackupLimits:
     max_records: int | None = None
     max_plain_bytes: int | None = None  # after unpacking
     max_expansion: int = 200
-    max_line_bytes: int = 16 * 1024 * 1024
+    max_line_bytes: int = MAX_LINE_BYTES
     max_work_factor: int = 18
 
 

@@ -329,3 +329,16 @@ def test_abandoned_stores_go_even_when_the_destination_is_taken(file, folder):
     with pytest.raises(DestinationError):
         prepare_restore(file, SECRET, folder / "new.db")
     assert [item.name for item in folder.iterdir()] == ["new.db"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_temporary_and_restored_stores_are_private(file, folder):
+    old_mask = os.umask(0o022)
+    try:
+        with prepare_restore(file, SECRET, folder / "new.db") as prepared:
+            modes = {item.name: item.stat().st_mode & 0o777 for item in folder.iterdir()}
+            assert modes and set(modes.values()) == {0o600}
+            prepared.commit()
+    finally:
+        os.umask(old_mask)
+    assert (folder / "new.db").stat().st_mode & 0o777 == 0o600

@@ -371,7 +371,8 @@ class RecordChecker:
         self._order = 0
         self._rows: list[tuple[Any, ...]] = []
         self._refs: list[tuple[Any, ...]] = []
-        self._db = sqlite3.connect("")
+        # A reader may be opened on one thread and read on another.
+        self._db = sqlite3.connect("", check_same_thread=False)
         self._db.execute(
             "CREATE TABLE rows (type TEXT, digest BLOB, collection TEXT, revision INTEGER, "
             "PRIMARY KEY (type, digest)) WITHOUT ROWID"

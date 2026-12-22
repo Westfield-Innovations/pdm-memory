@@ -3,6 +3,7 @@
 import io
 import subprocess
 import sys
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -316,3 +317,12 @@ def test_half_characters_outside_the_records_are_invalid(changes):
 def test_half_characters_in_a_file_do_not_verify(lines):
     with pytest.raises(InvalidBackupError):
         verify_backup(io.BytesIO(raw_file(lines)), SECRET)
+
+
+def test_a_reader_works_on_another_thread():
+    reader = open_backup(io.BytesIO(sealed([record("a")])), SECRET)
+    seen: list = []
+    worker = threading.Thread(target=lambda: seen.extend(item.data["id"] for item in reader))
+    worker.start()
+    worker.join()
+    assert seen == ["a"]

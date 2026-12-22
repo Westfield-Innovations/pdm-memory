@@ -294,7 +294,7 @@ backup file ──> check + load ──> temporary store ──> preview ──>
                     └── any error: temporary store deleted, nothing else touched
 ```
 
-1. **Prepare.** Read the header, then look at the destination (below). Load the file into `.<name>.restoring-<random>` in the destination folder, which must exist, inside one transaction, with all the checks above. Then compare row counts in the temporary store with the counts in the file.
+1. **Prepare.** Read the header, then look at the destination (below). Load the file into `.<name>.restoring-<random>` in the destination folder, which must exist, readable by its owner only (mode 0600, which the new store keeps), inside one transaction, with all the checks above. Then compare row counts in the temporary store with the counts in the file.
 2. **Preview.** Show when the backup was made, its collections, current and earlier memories, what was omitted, the destination, and whether the restore is partial. It always warns that memories forgotten after `exported_at` may be in the file.
 3. **Commit.** Write the restore label, checkpoint any WAL, switch the journal to `DELETE`, close, flush to disk, then give it the destination name if that is free, in the same way as a backup. The new store appears complete or not at all.
 4. **Discard**, or leaving the `with` block without a commit, deletes the temporary store. So does any exception, whatever its type: a store's own driver may raise errors that are not `sqlite3.Error`. The connection is closed first, because Windows does not delete an open file. Temporary stores for the same destination older than 24 hours are removed at the next prepare, even one the destination then refuses, because they may hold readable text.

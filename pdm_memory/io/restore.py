@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from pdm_memory.core.signature import LinkRow, SignatureRecord
+from pdm_memory.io._backup_check import _is_utf8
 from pdm_memory.io._new_file import move_into_place, temporary_name
 from pdm_memory.io.backup import (
     AlreadyRestoredError,
@@ -279,14 +280,6 @@ def _parsed(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _is_utf8(value: Any) -> bool:
-    try:
-        str(value).encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 class _Loader:
     """Writes checked records into the temporary store, memory rows and links in batches."""
 
@@ -425,7 +418,14 @@ class PreparedRestore:
     # -- preparing ----------------------------------------------------------
 
     def _open_store(self) -> EventfulSQLiteDriver:
+        if self._factory is None:
+            # Private from the start: SQLite gives its side files the same mode.
+            os.close(os.open(self._temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         driver = (self._factory or EventfulSQLiteDriver)(str(self._temporary))
+        if self._factory is not None:
+            for suffix in ("", *_SIDE_SUFFIXES):
+                with contextlib.suppress(OSError):
+                    os.chmod(f"{self._temporary}{suffix}", 0o600)
         driver.store_raw = True  # what the file holds is kept, whatever the driver hashes
         return driver
 
