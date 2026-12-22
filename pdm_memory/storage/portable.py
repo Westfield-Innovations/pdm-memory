@@ -15,10 +15,12 @@ import contextlib
 import errno
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -69,6 +71,8 @@ _FORMAT = "pdm-store"
 _FORMAT_VERSION = 1
 _JOURNAL_SUFFIX = "-journal"
 _PAGE_SIZE = 4096  # of cipher format 4
+_OWN_FILES = frozenset({_STORE_FILE, _DATABASE_FILE, _DATABASE_FILE + _JOURNAL_SUFFIX})
+_ABANDONED_AFTER = 3600  # seconds; making a store takes a few
 _NOT_READABLE = frozenset(
     {11, 26}
 )  # corrupt, not a database: what a wrong key looks like
@@ -208,6 +212,36 @@ def _build(folder: Path, memory_key: str, store_id: uuid.UUID, collection: str) 
         os.fsync(out.fileno())
 
 
+def _remove_abandoned(folder: Path) -> None:
+    """
+    Remove what a killed create_store of this folder left beside it.
+
+    Only a folder with the exact name it gives, holding nothing but its files and
+    untouched for an hour. It never got its real name, so no memory was saved in it.
+    """
+    name = re.compile(rf"\.{re.escape(folder.name)}\.creating-[0-9a-f]{{32}}")
+    with contextlib.suppress(OSError):  # tidying up never stops a create
+        for path in folder.parent.iterdir():
+            if (
+                name.fullmatch(path.name)
+                and not _is_link(path)
+                and path.is_dir()
+                and time.time() - path.stat().st_mtime > _ABANDONED_AFTER
+                and all(f.name in _OWN_FILES and f.is_file() for f in path.iterdir())
+            ):
+                shutil.rmtree(path, ignore_errors=True)
+
+
+def _flush_folder(folder: Path) -> None:
+    """Ask for a folder's names to reach the drive. Windows offers no way to."""
+    with contextlib.suppress(OSError):
+        descriptor = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
 def create_store(
     folder: str | Path,
     memory_key: str,
@@ -235,6 +269,7 @@ def create_store(
                 raise StoreExistsError("This is a link. Choose a real folder.")
             if not folder.is_dir() or any(folder.iterdir()):
                 raise StoreExistsError()
+        _remove_abandoned(folder)
         temporary = folder.parent / f".{folder.name}.creating-{uuid.uuid4().hex}"
         # Not mkdtemp: its 0o700 mode limits a Windows folder to the current user
         # (Python 3.12.4 on), the rename keeps that, and another PC could not open it.
@@ -256,6 +291,7 @@ def create_store(
         if isinstance(error, OSError):
             raise _os_error(error, NotSavedError) from None
         raise
+    _flush_folder(folder.parent)
     return store_id
 
 

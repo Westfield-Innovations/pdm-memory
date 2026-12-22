@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 import pytest
@@ -987,3 +988,38 @@ def test_one_database_under_two_names_is_opened_once(tmp_path, store_folder):
             with pytest.raises(StoreInUseError):
                 open_store(other, key)
         assert open_elsewhere(store_folder) == "store_in_use"
+
+
+def test_create_removes_only_its_own_abandoned_folders(tmp_path):
+    def folder(name, *files, age=7200):
+        path = tmp_path / name
+        path.mkdir()
+        for file in files:
+            (path / file).write_bytes(b"x")
+        os.utime(path, (time.time() - age, time.time() - age))
+        return path
+
+    ours = ".s.creating-" + "0" * 32
+    abandoned = folder(ours, "memory.pdmstore", "memory.pdmstore-journal", "store.json")
+    kept = [
+        folder(".s.creating-" + "1" * 32, "memory.pdmstore", age=10),  # maybe running
+        folder(".s.creating-" + "2" * 32, "memory.pdmstore", "holiday.jpg"),
+        folder(".s.creating-notes", "store.json"),
+        folder(".other.creating-" + "3" * 32, "store.json"),
+    ]
+    create_store(tmp_path / "s", KEY)
+    assert not abandoned.exists()
+    assert all(path.exists() for path in kept)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot open a folder")
+def test_the_new_name_of_a_store_is_flushed(tmp_path, monkeypatch):
+    real, flushed = os.fsync, []
+
+    def note(descriptor):
+        flushed.append(os.fstat(descriptor).st_ino)
+        real(descriptor)
+
+    monkeypatch.setattr(os, "fsync", note)
+    create_store(tmp_path / "s", KEY)
+    assert tmp_path.stat().st_ino in flushed
