@@ -17,13 +17,20 @@ from __future__ import annotations
 import builtins
 import logging
 import threading
-from collections.abc import Generator, Sequence
+import uuid
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
 from pdm_memory.core.signature import DrawerInfo, LinkRow, SignatureRecord
-from pdm_memory.storage.base import BaseStorage, SaveBatchResult, UpdateBatchResult
+from pdm_memory.storage.base import (
+    BACKUP_TABLES,
+    BaseStorage,
+    SaveBatchResult,
+    StoreSnapshot,
+    UpdateBatchResult,
+)
 from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_POSTGRES,
@@ -123,6 +130,51 @@ class PostgresDriver(BaseStorage):
             if depth == 0:
                 conn.rollback()
             raise
+
+    @contextmanager
+    def read_snapshot(self) -> Generator[StoreSnapshot]:
+        """One REPEATABLE READ, READ ONLY transaction, read through server-side cursors."""
+        conn = self._conn()
+        if getattr(self._local, "txn_depth", 0):
+            raise RuntimeError("a snapshot cannot be taken inside an open transaction")
+        conn.commit()  # leave any idle read, so the next statement opens the snapshot
+        try:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            self._local.txn_depth = 1  # nothing commits the read away
+            # The first read is what fixes what the snapshot sees.
+            tables = {
+                table
+                for table in BACKUP_TABLES
+                if conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"]
+            }
+
+            def fetch(table: str, user: str) -> Iterator[Any]:
+                with conn.cursor(name=f"pdm_backup_{table}_{uuid.uuid4().hex}") as cursor:
+                    cursor.itersize = self._CHUNK_SIZE
+                    cursor.execute(
+                        f'SELECT * FROM {table} WHERE "user" = %s ORDER BY {BACKUP_TABLES[table]}',
+                        (user,),
+                    )
+                    yield from cursor
+
+            yield StoreSnapshot(tables, fetch)
+        finally:
+            self._local.txn_depth = 0
+            conn.rollback()
+
+    def earlier_revision(
+        self, memory_id: str, user: str = "default"
+    ) -> SignatureRecord | None:
+        query = 'SELECT * FROM pdm_signatures WHERE id = %s AND "user" = %s'
+        row = self._conn().execute(query, (memory_id, user)).fetchone()
+        previous = mapping_to_record(row).metadata.get("supersedes") if row else None
+        if not isinstance(previous, str):
+            return None
+        row = self._conn().execute(query + " AND is_deleted = 1", (previous, user)).fetchone()
+        if row is None:
+            return None
+        record = mapping_to_record(row)
+        return record if record.metadata.get("superseded_by") == memory_id else None
 
     def _conn(self) -> Any:
         if not hasattr(self._local, "conn") or self._local.conn is None:

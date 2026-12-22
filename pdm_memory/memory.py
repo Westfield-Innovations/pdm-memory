@@ -663,6 +663,25 @@ class Memory:
             return None
         return self._record_to_hit(rec)
 
+    def history(self, memory_id: str) -> builtins.list[SignatureRecord]:
+        """The earlier revisions of a memory, oldest first.
+
+        Raises:
+            KeyError: no live memory has this id.
+        """
+        if self._storage.get(memory_id, user=self._user) is None:
+            raise KeyError(memory_id)
+        seen = {memory_id}
+        earlier: builtins.list[SignatureRecord] = []
+        current = memory_id
+        while True:
+            record = self._storage.earlier_revision(current, user=self._user)
+            if record is None or record.id in seen:
+                return earlier[::-1]
+            seen.add(record.id)
+            earlier.append(record)
+            current = record.id
+
     def update(
         self,
         memory_id: str,
