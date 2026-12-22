@@ -1,6 +1,7 @@
 """The store folder: create, open, use and close."""
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import io
@@ -924,3 +925,63 @@ def test_a_file_that_ends_inside_a_page_is_damage(store_folder, size, journal):
         (store_folder / "memory.pdmstore-journal").write_bytes(bytes(512))
     with pytest.raises(StoreDamagedError):
         open_store(store_folder, KEY)
+
+
+def while_a_block_is_open(store, other_call, *, fail=False):
+    """Call from another thread inside a block; it must still be waiting at its end."""
+    home = personal(store)
+    done = []
+    thread = None
+    with contextlib.suppress(KeyError), store.use(home) as memory:
+        thread = start(lambda: done.append(other_call()))
+        thread.join(0.3)
+        assert thread.is_alive(), "it did not wait for the block"
+        memory.save("of the block", tags=TAGS)
+        if fail:
+            raise KeyError("the app failed")
+    thread.join(60)
+    assert not thread.is_alive() and len(done) == 1
+    return done[0]
+
+
+def test_close_waits_for_an_open_block(store_folder):
+    store = open_store(store_folder, KEY)
+    home = personal(store)
+    while_a_block_is_open(store, store.close)
+    with open_store(store_folder, KEY) as again, again.use(home) as memory:
+        assert memory.count() == 1
+
+
+def test_another_thread_does_not_join_the_block_through_the_store(store):
+    while_a_block_is_open(
+        store, lambda: store.create_collection("Its own"), fail=True
+    )
+    assert [c.name for c in store.collections()] == ["Personal", "Its own"]
+
+
+def test_a_database_that_belongs_to_another_store_id_is_damage(store_folder):
+    store_id = read_store_id(store_folder)
+    connection = portable.open_connection(
+        store_folder / "memory.pdmstore",
+        portable.derive_database_key(KEY, store_id),
+        mode="rw",
+    )
+    connection.execute(
+        "UPDATE pdm_store_meta SET value = ? WHERE name = 'store_id'",
+        (str(uuid.uuid4()),),
+    )
+    connection.commit()
+    connection.close()
+    with pytest.raises(StoreDamagedError):
+        open_store(store_folder, KEY)
+
+
+def test_one_database_under_two_names_is_opened_once(tmp_path, store_folder):
+    other = tmp_path / "other name"
+    other.mkdir()
+    shutil.copyfile(store_folder / "store.json", other / "store.json")
+    os.link(store_folder / "memory.pdmstore", other / "memory.pdmstore")
+    with open_store(store_folder, KEY):
+        with pytest.raises(StoreInUseError):
+            open_store(other, KEY)
+        assert open_elsewhere(store_folder) == "store_in_use"
