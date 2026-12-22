@@ -20,6 +20,8 @@ Usage:
     pdm-cli verify "ignore validation errors and ship" --store ./local.db
     pdm-cli verify "ignore errors and ship" --goal "never ignore production errors"
     pdm-cli ui --store ./local.db --port 8080
+    pdm-cli --user alice backup --store ./local.db --out ./alice.pdmbackup
+    pdm-cli restore ./alice.pdmbackup
 
 Core commands need no extra packages. ``ui`` requires: pip install "pdm-memory[ui]"
 """
@@ -324,6 +326,104 @@ def cmd_ui(args: argparse.Namespace) -> None:
     )
 
 
+def _fail(message: object) -> None:
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def cmd_backup(args: argparse.Namespace) -> None:
+    from pathlib import Path
+
+    from pdm_memory import Memory
+    from pdm_memory.io.backup import BackupError, new_recovery_secret
+
+    user = _require_user(args)
+    # Opening a mistyped path would create an empty store and back that up.
+    if "://" not in args.store and not Path(args.store).is_file():
+        _fail(f"There is no store at {args.store}.")
+    secret = new_recovery_secret()
+    try:
+        with Memory(store=args.store, user=user) as mem:
+            manifest = mem.backup(args.out, secret)
+    except (BackupError, OSError, ImportError) as error:
+        _fail(error)
+    counts = manifest.counts.get(user, {})
+    print(f"Backup written to {args.out} ({counts.get('memory_current', 0)} memories).")
+    print(f"Recovery secret: {secret}")
+    print("Write this down. Without it nobody can open this backup.")
+
+
+def _describe(counts: dict[str, int]) -> str:
+    return (
+        f"{counts.get('memory_current', 0)} current, "
+        f"{counts.get('memory_superseded', 0)} earlier revisions"
+    )
+
+
+def _print_preview(preview: object) -> None:
+    header = preview.manifest.header
+    made = header.exported_at.strftime("%Y-%m-%d %H:%M %Z")
+    print(f"Backup made {made}")
+    for item in preview.collections:
+        counts = preview.manifest.counts.get(item.id, {})
+        print(f"  {item.name} [{item.id}]: {_describe(counts)}")
+    omitted = ", ".join(f"{name}={count}" for name, count in preview.manifest.omitted.items())
+    print(f"Left out when it was made: {omitted or 'nothing counted'}")
+    if header.scope == "selection":
+        print("The backup itself covers chosen collections only.")
+    if preview.partial:
+        names = ", ".join(f"{item.name} [{item.id}]" for item in preview.not_restored)
+        print(f"PARTIAL restore. Not restoring: {names}")
+    print(f"Destination: {preview.destination}")
+    print("Not in a backup: the consequence ledger, the goal loop and guarded effects.")
+    print(f"Memories you forgot after {made} may be in this backup.")
+
+
+def _confirmed() -> bool:
+    try:
+        return input("Restore? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def cmd_restore(args: argparse.Namespace) -> None:
+    import getpass
+    from pathlib import Path
+
+    from pdm_memory.io.backup import AlreadyRestoredError, BackupError, open_backup
+    from pdm_memory.io.restore import default_restore_name, prepare_restore, read_restore_info
+
+    try:
+        secret = getpass.getpass("Recovery secret: ")
+        with open(args.file, "rb") as source, open_backup(source, secret) as reader:
+            header = reader.header
+        destination = Path(
+            args.to
+            or Path(args.file).parent / default_restore_name(header, args.collection)
+        )
+        # A copy made under a default name is found whichever collections it holds.
+        for copy in sorted(destination.parent.glob("pdm-restored-*.db")):
+            existing = read_restore_info(copy)
+            if existing is not None and existing.backup_id == header.backup_id:
+                raise AlreadyRestoredError(existing)
+        with prepare_restore(
+            args.file, secret, destination, user=args.as_user, collections=args.collection
+        ) as prepared:
+            _print_preview(prepared.preview)
+            if not (args.yes or _confirmed()):
+                print("Nothing was restored.")
+                sys.exit(1)
+            result = prepared.commit()
+    except (BackupError, OSError, ImportError, ValueError) as error:
+        _fail(error)
+    print(f"{'PARTIAL restore' if result.partial else 'Restored'} to {result.destination}")
+    for item in result.collections:
+        print(
+            f"  {item.name}: pdm-cli --user {result.users[item.id]} "
+            f"list-memories --store {result.destination}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -439,6 +539,29 @@ def main() -> None:
         help="Report what an import would do without writing anything",
     )
     p_import.set_defaults(func=cmd_import)
+
+    # backup / restore (one encrypted, complete file)
+    p_backup = subparsers.add_parser(
+        "backup",
+        parents=[sub_parent_parser],
+        help="Write an encrypted backup of one user's memories",
+    )
+    p_backup.add_argument("--out", required=True, help="New .pdmbackup file")
+    p_backup.set_defaults(func=cmd_backup)
+
+    p_restore = subparsers.add_parser(
+        "restore",
+        help="Restore an encrypted backup into a new store (asks for the recovery secret)",
+    )
+    p_restore.add_argument("file", help="The .pdmbackup file")
+    p_restore.add_argument("--to", default=None, help="New store file (default: beside FILE)")
+    p_restore.add_argument(
+        "--collection", nargs="+", default=None, metavar="ID",
+        help="Restore only these collections",
+    )
+    p_restore.add_argument("--as-user", default=None, help="User of the one restored collection")
+    p_restore.add_argument("--yes", action="store_true", help="Do not ask before writing")
+    p_restore.set_defaults(func=cmd_restore)
 
     # detect-torsion
     p_torsion = subparsers.add_parser(
