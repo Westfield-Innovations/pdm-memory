@@ -109,3 +109,17 @@ def test_history_of_a_loop_ends(tmp_path):
             ))
         mem._storage.delete("a", user="u")
         assert [row.id for row in mem.history("b")] == ["a"]
+
+
+def test_a_write_inside_a_snapshot_is_refused_not_lost(driver):
+    with driver.read_snapshot(), pytest.raises(sqlite3.OperationalError, match="readonly"):
+        driver.save(record("two"))
+    driver.save(record("three"))
+    assert driver.count("u") == 2
+
+
+def test_a_snapshot_leaves_query_only_as_it_was(driver):
+    driver._conn().execute("PRAGMA query_only = ON")
+    with driver.read_snapshot():
+        pass
+    assert driver._conn().execute("PRAGMA query_only").fetchone()[0] == 1

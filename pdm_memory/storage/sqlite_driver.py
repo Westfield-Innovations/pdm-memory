@@ -172,6 +172,8 @@ class SQLiteDriver(BaseStorage):
         conn = self._conn()
         if getattr(self._local, "txn_depth", 0) or conn.in_transaction:
             raise RuntimeError("a snapshot cannot be taken inside an open transaction")
+        (query_only,) = conn.execute("PRAGMA query_only").fetchone()
+        conn.execute("PRAGMA query_only = ON")  # a save in the block raises, not vanishes
         conn.execute("BEGIN")
         self._local.txn_depth = 1  # nothing commits the read away
         try:
@@ -194,6 +196,7 @@ class SQLiteDriver(BaseStorage):
         finally:
             self._local.txn_depth = 0
             conn.rollback()
+            conn.execute(f"PRAGMA query_only = {int(query_only)}")
 
     def earlier_revision(
         self, memory_id: str, user: str = "default"
