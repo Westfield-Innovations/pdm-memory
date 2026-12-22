@@ -480,3 +480,18 @@ def test_deeply_nested_metadata_names_the_memory(mem, tmp_path, depth):
     with pytest.raises(BackupSourceError, match="deep-one"):
         mem.backup(tmp_path / "b.pdmbackup", SECRET)
     assert not list(tmp_path.glob("*b.pdmbackup*"))
+
+
+def test_an_unreadable_end_time_stops_the_backup_rather_than_vanishing(tmp_path):
+    driver = EventfulSQLiteDriver(str(tmp_path / "s.db"))
+    driver.save(row("m", "the jar is green"))
+    driver.file_signature_in_field(user="u", signature_id="m", field_id="work")
+    driver._conn().execute(
+        "UPDATE pdm_signature_field_memberships SET valid_to = '2026-01-01T00:00:00+24:00'"
+    )
+    driver._conn().commit()
+    with pytest.raises(InvalidBackupError, match="valid_to"):
+        backup_store(
+            driver, tmp_path / "b.pdmbackup", SECRET, collections=[BackupCollection("u", "u")]
+        )
+    driver.close()

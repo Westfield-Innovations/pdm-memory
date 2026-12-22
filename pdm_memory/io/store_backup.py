@@ -64,7 +64,9 @@ def _time(value: Any) -> str | None:
     if not value:
         return None
     parsed = _parse_iso(str(value).strip())
-    return parsed.isoformat() if parsed else None
+    # One that cannot be read is kept as it is, so the checks refuse it: a null would
+    # turn an ended window into an open one without a word.
+    return parsed.isoformat() if parsed else str(value)
 
 
 def _digest(record_type: str, row_id: Any) -> bytes | None:
