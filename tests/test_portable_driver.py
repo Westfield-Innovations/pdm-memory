@@ -484,9 +484,8 @@ def test_a_read_that_fails_in_a_block_is_a_store_error(driver, memory):
 def test_a_snapshot_of_a_pulled_drive_is_a_store_error(driver, memory):
     real = driver._connection
     driver._connection = Failing(real, code=IOERR_WRITE, statement="FROM pdm_")
-    with pytest.raises(StoreMissingError):
-        with driver.read_snapshot() as snapshot:
-            list(snapshot.rows("pdm_signatures", "home"))
+    with pytest.raises(StoreMissingError), driver.read_snapshot() as snapshot:
+        list(snapshot.rows("pdm_signatures", "home"))
     assert driver.lost is True
 
 

@@ -123,20 +123,58 @@ def open_connection(path: str | Path, database_key: bytes, *, mode: str) -> Any:
 # Methods that change nothing. Every other public method is taken to write, so one
 # added to the SDK later is safe before anyone lists it here.
 _READS = frozenset(
-    """
-    check_integrity claims count count_below_carried coverage_gaps delete_source_event
-    earlier_revision entities_visible_in entities_with_no_live_membership
-    entity_ids_for_signatures fields_of find_by_hash find_by_hashes
-    find_by_idempotency_key find_by_idempotency_keys find_event_by_hash get get_entity
-    get_many get_mention get_source_event id_in_use iter_linked_signatures iter_mentions
-    iter_source_events links list list_drawers list_entities list_source_events
-    members_of memberships_of mentions_for_entity partition_signatures_by_field ping
-    related_entities relationships_of signature_fields signature_memberships_of
-    signatures_for_entity signatures_for_event supports_events supports_fields
-    trajectory unresolved_mentions update_source_event
-    """.split()
+    [
+        "check_integrity",
+        "claims",
+        "count",
+        "count_below_carried",
+        "coverage_gaps",
+        "delete_source_event",
+        "earlier_revision",
+        "entities_visible_in",
+        "entities_with_no_live_membership",
+        "entity_ids_for_signatures",
+        "fields_of",
+        "find_by_hash",
+        "find_by_hashes",
+        "find_by_idempotency_key",
+        "find_by_idempotency_keys",
+        "find_event_by_hash",
+        "get",
+        "get_entity",
+        "get_many",
+        "get_mention",
+        "get_source_event",
+        "id_in_use",
+        "iter_linked_signatures",
+        "iter_mentions",
+        "iter_source_events",
+        "links",
+        "list",
+        "list_drawers",
+        "list_entities",
+        "list_source_events",
+        "members_of",
+        "memberships_of",
+        "mentions_for_entity",
+        "partition_signatures_by_field",
+        "ping",
+        "related_entities",
+        "relationships_of",
+        "signature_fields",
+        "signature_memberships_of",
+        "signatures_for_entity",
+        "signatures_for_event",
+        "supports_events",
+        "supports_fields",
+        "trajectory",
+        "unresolved_mentions",
+        "update_source_event",
+    ]
 )
-_OWN_TURN = frozenset({"close", "read_snapshot", "reading", "transaction"})  # these take turns by themselves
+_OWN_TURN = frozenset(
+    {"close", "read_snapshot", "reading", "transaction"}
+)  # these take turns by themselves
 _DONE = object()
 
 
@@ -145,7 +183,9 @@ def _one_at_a_time(method: Callable[..., Any], reads: bool) -> Callable[..., Any
     if inspect.isgeneratorfunction(method):
 
         @functools.wraps(method)
-        def each(self: PortableSQLiteDriver, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        def each(
+            self: PortableSQLiteDriver, *args: Any, **kwargs: Any
+        ) -> Iterator[Any]:
             found = method(self, *args, **kwargs)
             while True:
                 with self._call():

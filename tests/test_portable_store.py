@@ -954,9 +954,7 @@ def test_close_waits_for_an_open_block(store_folder):
 
 
 def test_another_thread_does_not_join_the_block_through_the_store(store):
-    while_a_block_is_open(
-        store, lambda: store.create_collection("Its own"), fail=True
-    )
+    while_a_block_is_open(store, lambda: store.create_collection("Its own"), fail=True)
     assert [c.name for c in store.collections()] == ["Personal", "Its own"]
 
 
