@@ -108,6 +108,8 @@ def open_connection(path: str | Path, database_key: bytes, *, mode: str) -> Any:
     )
     try:
         connection.execute(f"PRAGMA key = \"x'{database_key.hex()}'\"")
+        # The format is pinned, whatever this build of SQLCipher takes by default.
+        connection.execute("PRAGMA cipher_compatibility = 4")
         connection.row_factory = dbapi2.Row
         if not mode.startswith("ro"):
             for setting in _SETTINGS:

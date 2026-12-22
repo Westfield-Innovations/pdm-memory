@@ -890,3 +890,18 @@ def test_a_snapshot_is_refused_while_a_block_is_open(store):
         memory.save("kept", tags=TAGS)
     with store.use(personal(store)) as memory:
         assert memory.count() == 1
+
+
+def test_a_store_does_not_depend_on_the_cipher_defaults(tmp_path):
+    """A build of SQLCipher with other defaults reads and writes the same format."""
+    process = portable.sqlcipher().connect(":memory:")
+    try:
+        create_store(tmp_path / "usual", KEY)
+        process.execute("PRAGMA cipher_default_compatibility = 3")
+        create_store(tmp_path / "other", KEY)
+        open_store(tmp_path / "usual", KEY).close()
+        process.execute("PRAGMA cipher_default_compatibility = 4")
+        open_store(tmp_path / "other", KEY).close()
+    finally:
+        process.execute("PRAGMA cipher_default_compatibility = 4")
+        process.close()
