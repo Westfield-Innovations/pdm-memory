@@ -438,3 +438,20 @@ def test_an_earlier_revision_that_is_not_there_is_counted(mem, tmp_path):
     mem.save("fact", tags=TAGS, metadata={"supersedes": "not-in-the-store"})
     manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
     assert manifest.omitted == {"outside_references": 1}
+
+
+@pytest.mark.parametrize("column", [
+    "p_magnitude", "t_persistence", "phase_privilege", "decay_rate", "urgency_rate",
+])
+def test_an_infinite_number_names_the_memory_and_changes_nothing(mem, tmp_path, column):
+    mem._storage.save(row("odd-one", "the combination is 4711"))
+    conn = mem._storage._conn()
+    conn.execute(f"UPDATE pdm_signatures SET {column} = 9e999 WHERE id = 'odd-one'")
+    conn.commit()
+    with pytest.raises(BackupSourceError) as caught:
+        mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert "odd-one" in str(caught.value) and column in str(caught.value)
+    assert "4711" not in str(caught.value)
+    assert not list(tmp_path.glob("*b.pdmbackup*"))
+    kept = conn.execute(f"SELECT {column} FROM pdm_signatures WHERE id = 'odd-one'").fetchone()
+    assert kept[0] == float("inf")

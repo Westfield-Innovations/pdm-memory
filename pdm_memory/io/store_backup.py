@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from pdm_memory.io._backup_check import id_digest
+from pdm_memory.io._backup_check import _SPEC, id_digest
 from pdm_memory.io._new_file import move_into_place, temporary_name
 from pdm_memory.io.backup import (
     BackupCollection,
@@ -267,10 +267,14 @@ class _Selection:
         ):
             for item in self._collections:
                 for data in produce(item.id):
-                    yield BackupRecord(record_type, item.id, self._clean(data))
+                    yield BackupRecord(record_type, item.id, self._clean(record_type, data))
 
-    def _clean(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Stored JSON allows NaN and infinity; the file does not. Each becomes null."""
+    def _clean(self, record_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        """
+        Stored JSON allows NaN and infinity; the file does not. Each becomes null.
+
+        A column that cannot be null is not changed: the backup stops and names the row.
+        """
 
         def finite(value: Any) -> Any:
             if isinstance(value, float) and not math.isfinite(value):
@@ -282,11 +286,15 @@ class _Selection:
                 return [finite(item) for item in value]
             return value
 
-        nullable = ("effective_spike", "watch_window", "confidence")
-        return {
-            key: finite(value) if isinstance(value, (dict, list)) or key in nullable else value
-            for key, value in data.items()
-        }
+        for key, value in data.items():
+            _, nullable, _ = _SPEC[record_type][key]
+            if not nullable and isinstance(value, float) and not math.isfinite(value):
+                row_id = data.get("id") or data.get("pressure_id")
+                raise BackupSourceError(
+                    f"The {record_type} {row_id!r} has a {key} that is not a finite number, "
+                    "so the store cannot be backed up."
+                )
+        return {key: finite(value) for key, value in data.items()}
 
     def _drawers(self, collection: str) -> Iterator[dict[str, Any]]:
         for row in self._rows("pdm_drawers", collection):

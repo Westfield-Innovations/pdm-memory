@@ -247,7 +247,7 @@ Any failure removes the temporary file: any exception at all, including a driver
 
 Coverage gaps: all of them for a whole store; for a selection, only those of sources a carried claim names.
 
-Limits, stated in the docs: memory text, caller metadata, entity aliases, and an event's provenance, owner and actor ids are carried as they are. The SDK cannot know that a caller put a password in one of them. A non-finite number in metadata becomes null and is counted as `non_finite_values`.
+Limits, stated in the docs: memory text, caller metadata, entity aliases, and an event's provenance, owner and actor ids are carried as they are. The SDK cannot know that a caller put a password in one of them. A non-finite number in metadata, or in a column that may be null, becomes null and is counted as `non_finite_values`. In any other column (such as `p_magnitude` or `decay_rate`) it stops the backup, which names the row and changes nothing.
 
 ## History
 
