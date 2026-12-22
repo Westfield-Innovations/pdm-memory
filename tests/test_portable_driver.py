@@ -10,13 +10,21 @@ pytest.importorskip("sqlcipher3")
 from sqlcipher3 import dbapi2  # noqa: E402
 
 from pdm_memory import Memory  # noqa: E402
+from pdm_memory.io.backup import BackupCollection  # noqa: E402
+from pdm_memory.io.recovery_secret import new_recovery_secret  # noqa: E402
+from pdm_memory.io.store_backup import backup_store  # noqa: E402
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver  # noqa: E402
 from pdm_memory.storage.portable_driver import (  # noqa: E402
     PortableSQLiteDriver,
     derive_database_key,
     open_connection,
 )
-from pdm_memory.storage.portable_errors import StoreMissingError  # noqa: E402
+from pdm_memory.storage.portable_errors import (  # noqa: E402
+    DiskFullError,
+    NotSavedError,
+    SaveUncertainError,
+    StoreMissingError,
+)
 
 DATABASE_KEY = b"\x11" * 32
 
@@ -107,3 +115,174 @@ def test_a_second_thread_uses_the_same_connection(path):
         connection.execute("SELECT 1")
     with pytest.raises(StoreMissingError):
         driver._conn()
+
+
+LONG_ITEMS = [{"text": f"fact {number} " * 40, "tags": ["one", "two", "three"]}
+              for number in range(400)]
+IOERR_WRITE = 778
+FULL = 13
+
+
+def fill_the_disk(driver):
+    pages = setting(driver, "page_count")
+    driver._conn().execute(f"PRAGMA max_page_count = {pages}")
+
+
+def make_room(driver):
+    driver._conn().execute("PRAGMA max_page_count = 1000000")
+
+
+@pytest.fixture()
+def memory(driver):
+    memory = Memory(storage=driver, user="home")
+    memory.save("the first fact", tags=["one", "two", "three"])
+    return memory
+
+
+def test_a_full_disk_saves_nothing_and_recovers(driver, memory):
+    fill_the_disk(driver)
+    with pytest.raises(DiskFullError):
+        with driver.transaction():
+            for item in LONG_ITEMS:
+                memory.save(item["text"], tags=item["tags"])
+    assert memory.count() == 1
+    make_room(driver)
+    with driver.transaction():
+        memory.save("after there is room", tags=["one", "two", "three"])
+    assert memory.count() == 2
+
+
+def test_a_hidden_disk_full_is_still_reported(driver, memory):
+    fill_the_disk(driver)
+    with pytest.raises(NotSavedError):
+        with driver.transaction():
+            result = memory.save_many(LONG_ITEMS)  # returns errors, does not raise
+    assert result["saved"] == 0 and memory.count() == 1
+
+
+def test_saves_after_a_hidden_disk_full_are_not_reported_saved(driver, memory):
+    fill_the_disk(driver)
+    with pytest.raises(NotSavedError):
+        with driver.transaction():
+            memory.save_many(LONG_ITEMS)
+            make_room(driver)
+            memory.save("written after the block was cancelled", tags=["one", "two", "three"])
+    assert memory.count() == 1
+    with driver.transaction():
+        memory.save("the next block works", tags=["one", "two", "three"])
+    assert memory.count() == 2
+
+
+class Failing:
+    """The driver's connection, with a drive that fails where told to."""
+
+    def __init__(self, connection, *, code, statement=None, commit=False):
+        self._real = connection
+        self._code = code
+        self._statement = statement
+        self._commit = commit
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def _fail(self):
+        error = dbapi2.OperationalError("the drive failed")
+        error.sqlite_errorcode = self._code
+        raise error
+
+    def execute(self, sql, *args):
+        if self._statement and self._statement in sql:
+            self._fail()
+        return self._real.execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        if self._statement and self._statement in sql:
+            self._fail()
+        return self._real.executemany(sql, *args)
+
+    def commit(self):
+        if self._commit:
+            self._fail()
+        self._real.commit()
+
+
+def test_an_insert_that_fails_alone_still_fails_the_block(driver, memory):
+    # SQLite may undo one statement and keep the transaction; a caller can hide that too.
+    real = driver._connection
+    with pytest.raises(NotSavedError):
+        with driver.transaction():
+            memory.save("kept by the transaction", tags=["one", "two", "three"])
+            driver._connection = Failing(real, code=FULL, statement="INSERT INTO pdm_signatures")
+            memory.save_many(LONG_ITEMS[:2])
+            driver._connection = real
+    assert memory.count() == 1
+
+
+def test_a_failure_during_commit_is_uncertain(driver, memory):
+    driver._connection = Failing(driver._connection, code=IOERR_WRITE, commit=True)
+    with pytest.raises(SaveUncertainError):
+        with driver.transaction():
+            memory.save("maybe saved", tags=["one", "two", "three"])
+    assert driver.lost is True
+    with pytest.raises(StoreMissingError):
+        memory.count()
+
+
+def test_a_failure_before_commit_is_not_saved(driver, memory, path):
+    driver._connection = Failing(
+        driver._connection, code=IOERR_WRITE, statement="INSERT INTO pdm_signatures"
+    )
+    with pytest.raises(StoreMissingError):
+        with driver.transaction():
+            memory.save("never written", tags=["one", "two", "three"])
+    assert driver.lost is True
+    driver.close()
+    again = make_driver(path)
+    assert again.count("home") == 1
+    again.close()
+
+
+def test_an_error_in_the_block_undoes_the_block(driver, memory):
+    with pytest.raises(KeyError):
+        with driver.transaction():
+            memory.save("undone", tags=["one", "two", "three"])
+            raise KeyError("not the store's")
+    assert memory.count() == 1
+    with driver.transaction():
+        memory.save("the next one", tags=["one", "two", "three"])
+    assert memory.count() == 2
+
+
+def test_a_failed_save_outside_a_block_does_not_stop_the_next(driver, memory):
+    fill_the_disk(driver)
+    with pytest.raises(dbapi2.OperationalError):
+        for item in LONG_ITEMS:
+            memory.save(item["text"], tags=item["tags"])
+    make_room(driver)
+    before = memory.count()
+    with driver.transaction():
+        memory.save("after", tags=["one", "two", "three"])
+    assert memory.count() == before + 1
+
+
+def test_a_snapshot_reads_this_store_and_refuses_writes(driver, memory):
+    with driver.read_snapshot() as snapshot:
+        rows = list(snapshot.rows("pdm_signatures", "home"))
+        with pytest.raises(dbapi2.OperationalError):
+            memory.save("not inside a snapshot", tags=["one", "two", "three"])
+    assert [row["compressed_fact"] for row in rows] == ["the first fact"]
+    with driver.transaction():
+        memory.save("after the snapshot", tags=["one", "two", "three"])
+    assert memory.count() == 2
+
+
+def test_this_store_can_be_backed_up(driver, memory, tmp_path):
+    target = tmp_path / "home.pdmbackup"
+    manifest = backup_store(
+        driver,
+        target,
+        new_recovery_secret(),
+        collections=[BackupCollection("home", "Personal")],
+    )
+    assert manifest.counts["home"]["memory"] == 1
+    assert b"the first fact" not in target.read_bytes()
