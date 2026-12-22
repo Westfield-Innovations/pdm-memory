@@ -276,14 +276,25 @@ def _set_meta(connection: Any, name: str, value: int) -> None:
     connection.execute("UPDATE pdm_store_meta SET value = ? WHERE name = ?", (str(value), name))
 
 
-def _take_lock(
-    database: Path,
-    database_key: bytes,
-    store_id: uuid.UUID,
-    last_open_count: int | None,
-    accept_older_copy: bool,
-) -> tuple[PortableSQLiteDriver, int]:
-    """Connect for writing, check the inside, count this opening and keep the lock."""
+def _keep_a_copy(database: Path, version: int) -> None:
+    """Copy the closed database aside before its tables are changed. An earlier copy stays."""
+    target = database.with_name(f"{database.stem}.before-{version}{database.suffix}")
+    if target.exists():
+        return
+    temporary = target.with_name(f"{target.name}.copying")
+    try:
+        shutil.copyfile(database, temporary)
+        with open(temporary, "r+b") as copied:
+            os.fsync(copied.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _locked_connection(
+    database: Path, database_key: bytes, store_id: uuid.UUID
+) -> tuple[Any, int, int]:
+    """A connection inside a write transaction, with the schema version and open count."""
     connection = open_connection(database, database_key, mode="rw")
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -292,13 +303,41 @@ def _take_lock(
             raise StoreDamagedError()
         if version > STORE_SCHEMA_VERSION:
             raise StoreNewerError()
+    except BaseException:
+        connection.close()
+        raise
+    return connection, version, open_count
+
+
+def _take_lock(
+    database: Path,
+    database_key: bytes,
+    store_id: uuid.UUID,
+    last_open_count: int | None,
+    accept_older_copy: bool,
+) -> tuple[PortableSQLiteDriver, int]:
+    """Check the inside, count this opening, keep the lock and bring the tables up to date."""
+    connection, version, open_count = _locked_connection(database, database_key, store_id)
+    try:
         older = last_open_count is not None and open_count < last_open_count
         if older and not accept_older_copy:
             raise StoreOlderCopyError()
+        if version < STORE_SCHEMA_VERSION:
+            connection.rollback()
+            connection.execute("PRAGMA journal_mode=DELETE")  # one whole file to copy
+            connection.close()
+            _keep_a_copy(database, version)
+            connection, _, count_now = _locked_connection(database, database_key, store_id)
+            if count_now != open_count:  # another program opened it while it was closed
+                raise StoreInUseError()
         open_count += 1
         _set_meta(connection, "open_count", open_count)
         connection.commit()  # exclusive locking mode keeps the lock from here
-        return PortableSQLiteDriver(str(database), connection), open_count
+        driver = PortableSQLiteDriver(str(database), connection)  # updates the SDK's tables
+        if version < STORE_SCHEMA_VERSION:
+            with driver.transaction():
+                _set_meta(connection, "schema_version", STORE_SCHEMA_VERSION)
+        return driver, open_count
     except BaseException:
         connection.close()
         raise
@@ -446,7 +485,33 @@ class PortableStore:
         if self._reserved is None:
             return
         try:
-            self.driver.close()
+            if not self.driver.lost:
+                self._check_and_tidy()
         finally:
-            _release(self._reserved)
-            self._reserved = None
+            try:
+                self.driver.close()
+            finally:
+                _release(self._reserved)
+                self._reserved = None
+
+    def _check_and_tidy(self) -> None:
+        """Look for damage and, if there is none, leave a single file behind."""
+        dbapi2 = sqlcipher()
+        connection = self.driver._conn()
+        try:
+            if connection.in_transaction:
+                connection.rollback()
+            damaged = bool(connection.execute("PRAGMA cipher_integrity_check").fetchall())
+            quick = connection.execute("PRAGMA quick_check").fetchall()
+            damaged = damaged or [row[0] for row in quick] != ["ok"]
+        except dbapi2.Error as error:
+            failure = translate_error(error)
+            raise (
+                failure if isinstance(failure, StoreMissingError) else StoreDamagedError()
+            ) from None
+        if damaged:  # SQLite refuses to write once it has seen damage
+            raise StoreDamagedError()
+        try:
+            connection.execute("PRAGMA journal_mode=DELETE")
+        except dbapi2.Error as error:
+            raise translate_error(error) from None
