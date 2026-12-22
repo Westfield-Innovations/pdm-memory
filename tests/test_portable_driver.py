@@ -66,9 +66,12 @@ def test_nothing_readable_is_on_disk(driver, tmp_path):
 
 
 def _a_working_day(memory):
-    first = memory.save("Pump 4 seal is Viton", tags=["pump", "seal", "viton"], drawer="plant")
+    first = memory.save("Pump 4 seal is Viton", tags=["pump", "seal", "viton"], drawer="plant", p_magnitude=90)
     second = memory.save(
-        "Order spare Viton seals", tags=["order", "seal", "viton"], rests_on=[first]
+        "Order spare Viton seals",
+        tags=["order", "seal", "viton"],
+        rests_on=[first],
+        p_magnitude=20,
     )
     third = memory.save("The boiler room key hangs by the door", tags=["boiler", "key", "door"])
     memory.save_many([{"text": "Line 2 runs at 60 Hz", "tags": ["line", "motor", "speed"]}])
