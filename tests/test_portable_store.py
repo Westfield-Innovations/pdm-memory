@@ -1,5 +1,6 @@
 """The store folder: create, open, use and close."""
 
+import errno
 import hashlib
 import json
 import logging
@@ -27,6 +28,7 @@ from pdm_memory.storage.portable import (  # noqa: E402
 from pdm_memory.storage.portable_errors import (  # noqa: E402
     DriveUnsafeError,
     KeyMistypedError,
+    DiskFullError,
     StoreDamagedError,
     StoreExistsError,
     StoreInUseError,
@@ -427,3 +429,128 @@ def test_a_closed_store_refuses_work(store):
     with pytest.raises(StoreMissingError):
         with store.use(collection):
             pytest.fail("the block ran")
+
+
+def test_a_closed_store_is_one_file_and_free(store_folder):
+    store = open_store(store_folder, KEY)
+    collection = personal(store)
+
+    def work(number):
+        with store.use(collection) as memory:
+            memory.save(f"fact {number}", tags=TAGS)
+
+    threads = [threading.Thread(target=work, args=(number,)) for number in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert (store_folder / "memory.pdmstore-journal").exists()
+    store.close()
+    store.close()
+    assert sorted(os.listdir(store_folder)) == ["memory.pdmstore", "store.json"]
+    assert open_elsewhere(store_folder) == "opened"
+    with pytest.raises(StoreMissingError):
+        with store.use(collection):
+            pytest.fail("the block ran")
+
+
+def test_damage_is_reported_and_the_store_still_closes(store_folder, tmp_path):
+    with open_store(store_folder, KEY) as store:
+        with store.use(personal(store)) as memory:
+            for number in range(200):
+                memory.save(f"fact {number} " * 40, tags=TAGS)
+    database = store_folder / "memory.pdmstore"
+    with open(database, "r+b") as out:
+        out.seek(-4000, os.SEEK_END)
+        out.write(b"\x00" * 1000)
+
+    store = open_store(store_folder, KEY)
+    with pytest.raises(StoreDamagedError):
+        store.close()
+    store.close()
+    database.rename(tmp_path / "moved away")
+
+
+def test_a_lost_drive_still_closes(store):
+    store.driver.lost = True
+    store.close()
+    store.close()
+
+
+def test_a_drive_lost_while_closing_is_reported_and_let_go(store_folder):
+    store = open_store(store_folder, KEY)
+    real = store.driver._connection
+
+    class Gone:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def execute(self, sql, *args):
+            if "journal_mode" in sql:
+                error = portable.sqlcipher().OperationalError("gone")
+                error.sqlite_errorcode = 10
+                raise error
+            return real.execute(sql, *args)
+
+    store.driver._connection = Gone()
+    with pytest.raises(StoreMissingError):
+        store.close()
+    assert open_elsewhere(store_folder) == "opened"
+
+
+def schema_version(folder):
+    store_id = read_store_id(folder)
+    connection = portable.open_connection(
+        folder / "memory.pdmstore",
+        portable.derive_database_key(KEY, store_id),
+        mode="ro&immutable=1",
+    )
+    query = "SELECT value FROM pdm_store_meta WHERE name = 'schema_version'"
+    (version,) = connection.execute(query).fetchone()
+    connection.close()
+    return int(version)
+
+
+def test_an_update_keeps_a_copy_first(store_folder, tmp_path, monkeypatch):
+    with open_store(store_folder, KEY) as store:
+        save_one(store, "from before the update")
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    with open_store(store_folder, KEY) as store:
+        assert open_elsewhere(store_folder) == "store_in_use"
+        assert texts(store) == ["from before the update"]
+    assert sorted(os.listdir(store_folder)) == [
+        "memory.before-1.pdmstore",
+        "memory.pdmstore",
+        "store.json",
+    ]
+    assert schema_version(store_folder) == 2
+
+    old = tmp_path / "old"
+    old.mkdir()
+    shutil.copyfile(store_folder / "store.json", old / "store.json")
+    shutil.copyfile(store_folder / "memory.before-1.pdmstore", old / "memory.pdmstore")
+    assert schema_version(old) == 1
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    with open_store(old, KEY) as store:
+        assert texts(store) == ["from before the update"]
+
+
+def test_an_existing_copy_is_kept(store_folder, monkeypatch):
+    (store_folder / "memory.before-1.pdmstore").write_bytes(b"an earlier copy")
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    open_store(store_folder, KEY).close()
+    assert (store_folder / "memory.before-1.pdmstore").read_bytes() == b"an earlier copy"
+
+
+def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
+    def full(source, target):
+        with open(target, "wb") as out:
+            out.write(b"half")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(shutil, "copyfile", full)
+    before = contents(store_folder)
+    with pytest.raises(DiskFullError):
+        open_store(store_folder, KEY)
+    assert contents(store_folder) == before
