@@ -21,6 +21,7 @@ from pdm_memory.io._backup_check import (
     REFERENCES,
     RecordChecker,
     _is_time,
+    _is_utf8,
 )
 from pdm_memory.io._backup_lines import BackupLimits, LineWriter, read_lines
 from pdm_memory.io.backup_errors import (
@@ -114,14 +115,18 @@ def _is_uuid(value: Any) -> bool:
         return False
 
 
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and _is_utf8(value)
+
+
 def _check_header(header: BackupHeader) -> BackupHeader:
     ids = [item.id for item in header.collections]
     if not (
         _is_uuid(header.backup_id)
-        and isinstance(header.producer, str)
+        and _is_text(header.producer)
         and header.scope in ("all", "selection")
-        and all(isinstance(item.id, str) and item.id for item in header.collections)
-        and all(isinstance(item.name, str) for item in header.collections)
+        and all(_is_text(item.id) and item.id for item in header.collections)
+        and all(_is_text(item.name) for item in header.collections)
         and len(set(ids)) == len(ids)
     ):
         raise InvalidBackupError("The description at the start of the backup is not valid.")
@@ -158,7 +163,7 @@ def _header_from(line: dict[str, Any]) -> BackupHeader:
 
 def _checked_counts(omitted: Any) -> dict[str, int]:
     if not isinstance(omitted, Mapping) or not all(
-        isinstance(name, str) and type(count) is int and count >= 0
+        _is_text(name) and type(count) is int and count >= 0
         for name, count in omitted.items()
     ):
         raise InvalidBackupError("The counts of what was left out are not valid.")

@@ -291,3 +291,28 @@ except ImportError as error:
         [sys.executable, "-c", script], capture_output=True, text=True, check=True
     )
     assert "pdm-memory[backup]" in done.stdout
+
+
+HALF = "\udcff"
+
+
+@pytest.mark.parametrize("changes", [
+    {"collections": [BackupCollection(HALF, "Personal")]},
+    {"collections": [BackupCollection("c", HALF)]},
+    {"producer": HALF},
+    {"omitted": {HALF: 1}},
+])
+def test_half_characters_outside_the_records_are_invalid(changes):
+    with pytest.raises(InvalidBackupError):
+        sealed([], **changes)
+
+
+@pytest.mark.parametrize("lines", [
+    [HEADER | {"collections": [{"id": HALF, "name": "n"}]}],
+    [HEADER | {"collections": [{"id": "c", "name": HALF}]}],
+    [HEADER | {"producer": HALF}],
+    [HEADER, END | {"omitted": {HALF: 1}}],
+])
+def test_half_characters_in_a_file_do_not_verify(lines):
+    with pytest.raises(InvalidBackupError):
+        verify_backup(io.BytesIO(raw_file(lines)), SECRET)
