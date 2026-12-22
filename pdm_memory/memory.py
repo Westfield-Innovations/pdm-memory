@@ -42,7 +42,7 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from typing_extensions import Self
 
@@ -116,6 +116,9 @@ from pdm_memory.types import (
     RecallHook,
     TorsionJudge,
 )
+
+if TYPE_CHECKING:
+    from pdm_memory.io.backup import BackupManifest
 
 logger = logging.getLogger(__name__)
 
@@ -681,6 +684,19 @@ class Memory:
             seen.add(record.id)
             earlier.append(record)
             current = record.id
+
+    def backup(self, path: str | Path, secret: str) -> BackupManifest:
+        """Write an encrypted backup of this user's memories to a new file.
+
+        See :func:`pdm_memory.io.store_backup.backup_store`.
+        """
+        from pdm_memory.io.backup import BackupCollection
+        from pdm_memory.io.store_backup import backup_store
+
+        return backup_store(
+            self._storage, path, secret,
+            collections=[BackupCollection(self._user, self._user)],
+        )
 
     def update(
         self,
