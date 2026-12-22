@@ -340,7 +340,8 @@ class _Selection:
         kept = metadata.pop("_pdm_backup", None)
         kept = kept if isinstance(kept, dict) else {}
         metadata.pop("connection_id", None)
-        metadata.pop("revision", None)
+        has_revision = "revision" in metadata
+        own_revision = metadata.pop("revision", None)
         previous = metadata.pop("supersedes", None)
         successor = metadata.pop("superseded_by", None)
         self._drop_outside(collection, metadata)
@@ -365,9 +366,15 @@ class _Selection:
             extra = {**extra, "pdm-memory": {**(own or {}), "idempotency_key": key}}
             key = None
 
+        number = numbered or revision
+        # A restore writes the number back only above 1; a chain's first is 1 anyway.
+        comes_back = type(own_revision) is int and own_revision == number
+        if has_revision and not (comes_back and (number > 1 or previous or successor)):
+            self._count("metadata_revision")
+
         data.update(
             status="superseded" if record.is_deleted else "current",
-            revision=numbered or revision,
+            revision=number,
             superseded_by=successor if record.is_deleted else None,
             supersedes=previous or None,
             valid_from=kept.get("valid_from"),

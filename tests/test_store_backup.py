@@ -391,3 +391,17 @@ def test_the_resolved_one_of_two_merged_mentions_is_kept(tmp_path):
     driver.close()
     kept = [r.data for r in records_of(target) if r.type == "mention"]
     assert [(data["id"], data["entity_id"]) for data in kept] == [("m2", entity_id)]
+
+
+@pytest.mark.parametrize("value", [1, "draft 2", 0, 2.5])
+def test_a_callers_own_revision_key_is_counted_when_it_cannot_be_carried(mem, tmp_path, value):
+    mem.save("fact", tags=TAGS, metadata={"revision": value})
+    manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert manifest.omitted["metadata_revision"] == 1
+
+
+def test_a_revision_number_that_comes_back_is_not_counted(mem, tmp_path):
+    mem.save("fact", tags=TAGS, metadata={"revision": 4})
+    link_revisions(mem, "a", "b", texts=["old one", "newest"])
+    manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert "metadata_revision" not in manifest.omitted

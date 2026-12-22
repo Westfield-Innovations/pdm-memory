@@ -241,6 +241,7 @@ Any failure removes the temporary file: any exception at all, including a driver
 - **References to something not carried.** Links are dropped; `supersedes`, `source_event_id` and `primary_entity_id` become null. The metadata keys `contrary_to` and `rests_on` lose the missing ids. Each is counted in `outside_references`.
 - **Mentions that become identical.** Clearing a reference to an event that is not carried can leave two mentions with the same event, memory and name. One is written, a resolved one first, and the others are counted in `duplicate_mentions`.
 - **Repeated coverage gaps.** The local table can hold equal rows; one is written.
+- **A caller's own `metadata["revision"]`** that is not the number written in `revision`, or is 1 on a memory with no history, does not come back. It is counted in `metadata_revision`.
 - **Connections and access**: metadata `connection_id` is removed. Tokens, sessions and grants are not in any table the SDK reads.
 - **Links between collections.** Every reference stays inside its own collection, so any selection of collections restores cleanly. If a support link to a live memory is left out, a `VALIDATED` dependent is written as `REOPENED`: the restored copy can no longer tell whether that support is in doubt, so it must not look cleared.
 
