@@ -56,8 +56,8 @@ jobs:
 
       - name: Lint, format and types of the ledgers
         run: |
-          ruff check pdm_memory/_ledger pdm_memory/cloud_ledgers pdm_memory/consequence pdm_memory/goal_loop tests/test_ledger_db.py tests/test_ledger_races.py tests/ledger_target.py tests/conftest.py tests/consequence_fixtures.py tests/test_consequence_*.py tests/test_cloud_wire.py tests/test_cloud_host.py tests/test_cloud_client.py tests/test_cloud_jobs.py tests/test_cloud_guard.py tests/test_cloud_consequence.py
-          ruff format --check pdm_memory/_ledger pdm_memory/cloud_ledgers pdm_memory/consequence tests/test_ledger_db.py tests/test_ledger_races.py tests/ledger_target.py tests/conftest.py tests/consequence_fixtures.py tests/test_consequence_*.py tests/test_cloud_wire.py tests/test_cloud_host.py tests/test_cloud_client.py tests/test_cloud_jobs.py tests/test_cloud_guard.py tests/test_cloud_consequence.py
+          ruff check pdm_memory/_ledger pdm_memory/cloud_ledgers pdm_memory/consequence pdm_memory/goal_loop tests/test_ledger_db.py tests/test_ledger_races.py tests/ledger_target.py tests/conftest.py tests/consequence_fixtures.py tests/test_consequence_*.py tests/test_cloud_wire.py tests/test_cloud_host.py tests/test_cloud_client.py tests/test_cloud_jobs.py tests/test_cloud_guard.py tests/test_cloud_consequence.py pdm_memory/storage/portable.py pdm_memory/storage/portable_driver.py pdm_memory/storage/portable_errors.py pdm_memory/storage/drive_policy.py pdm_memory/io/recovery_secret.py pdm_memory/io/backup_errors.py tests/test_recovery_secret.py tests/test_drive_policy.py tests/test_portable_*.py
+          ruff format --check pdm_memory/_ledger pdm_memory/cloud_ledgers pdm_memory/consequence tests/test_ledger_db.py tests/test_ledger_races.py tests/ledger_target.py tests/conftest.py tests/consequence_fixtures.py tests/test_consequence_*.py tests/test_cloud_wire.py tests/test_cloud_host.py tests/test_cloud_client.py tests/test_cloud_jobs.py tests/test_cloud_guard.py tests/test_cloud_consequence.py pdm_memory/storage/portable.py pdm_memory/storage/portable_driver.py pdm_memory/storage/portable_errors.py pdm_memory/storage/drive_policy.py pdm_memory/io/recovery_secret.py pdm_memory/io/backup_errors.py tests/test_recovery_secret.py tests/test_drive_policy.py tests/test_portable_*.py
           mypy
 
       - name: Run tests
@@ -123,9 +123,34 @@ jobs:
       - name: Run plugin tests
         run: node --experimental-strip-types --test plugins/tests/openclaw/*.test.mjs
 
+  # File locks, paths and a killed program behave differently on Windows.
+  portable-windows:
+    name: Portable store (Windows)
+    runs-on: windows-latest
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Merge pull request')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run portable store tests
+        shell: bash
+        run: >-
+          pytest tests/test_recovery_secret.py tests/test_drive_policy.py tests/test_portable_errors.py
+          tests/test_portable_driver.py tests/test_portable_store.py tests/test_portable_crash.py
+          tests/test_sqlite_driver.py -q
+
   publish:
     name: Publish to PyPI
-    needs: [test, openclaw-plugin]
+    needs: [test, openclaw-plugin, portable-windows]
     runs-on: ubuntu-latest
     if: github.event_name == 'release' && github.event.action == 'published'
     environment:
