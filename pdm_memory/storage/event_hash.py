@@ -169,7 +169,10 @@ def _parse_iso(raw: str) -> datetime | None:
         digits = offset[1:].replace(":", "")
         hours = int(digits[:2])
         minutes = int(digits[2:4]) if len(digits) > 2 else 0
-        tzinfo = timezone(sign * timedelta(hours=hours, minutes=minutes))
+        offset_by = sign * timedelta(hours=hours, minutes=minutes)
+        if abs(offset_by) >= timedelta(days=1):
+            return None
+        tzinfo = timezone(offset_by)
 
     try:
         return datetime(
