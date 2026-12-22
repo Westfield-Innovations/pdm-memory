@@ -51,7 +51,7 @@ Your LLM forgets everything between conversations. The standard fix — stuff a 
 ## Table of Contents
 
 0. [Documentation](https://azus.ai/support)
-1. [Privacy Mode](#-privacy-mode-local-sqlite)
+1. [Privacy Mode](#-privacy-mode-local-sqlite) ([Back up and restore](#back-up-and-restore))
 2. [Ecosystem Mode](#-ecosystem-mode-azus-cloud)
 3. [LLM Adapters](#-llm-adapters)
 4. [Guarded Agents (GAA & Torsion)](#-guarded-agents-gaa--torsion)
@@ -359,6 +359,52 @@ mem.save_many(
 
 - `mem.delete(id)` → soft-delete (`is_deleted`) when the API supports it; cloud list/get hide those rows.
 - Permanent removal is storage-level `hard_delete` (CloudDriver), not the default Memory facade API.
+
+### Back up and restore
+
+One encrypted file holds everything a user has in a local store (SQLite or Postgres), and restores completely into a new SQLite store: same ids, text, history and recall.
+
+```bash
+pip install "pdm-memory[backup]"
+
+pdm-cli --user alice backup --store ./my_app.db --out ./alice.pdmbackup
+# prints a new recovery secret, once
+pdm-cli restore ./alice.pdmbackup
+# asks for the secret, shows what is in the file, then asks before writing
+```
+
+`restore` takes `--to PATH`, `--collection ID ...`, `--as-user U` and `--yes`. There is no option for the secret.
+
+```python
+from pdm_memory import Memory
+from pdm_memory.io.backup import new_recovery_secret
+from pdm_memory.io.restore import prepare_restore
+
+secret = new_recovery_secret()
+with Memory("./my_app.db", user="alice") as mem:
+    mem.backup("alice.pdmbackup", secret)
+# Show `secret` to the person now. It is stored nowhere.
+
+with prepare_restore("alice.pdmbackup", secret, "./restored.db") as prepared:
+    print(prepared.preview.manifest.counts)   # nothing is at ./restored.db yet
+    result = prepared.commit()                # result.users: the user for each collection
+```
+
+**What is left out**
+
+- Forgotten memories, with their earlier revisions. An earlier revision of a memory you still have is kept and returned by `mem.history(memory_id)`.
+- Events, entities, mentions, field rows and drawers that no carried memory reaches.
+- References to anything not carried, and connection ids. A validated claim whose support lies outside the backup comes back reopened.
+- The consequence ledger, the goal loop and guarded effects. They are separate stores.
+- A `cloud` store cannot be backed up from the SDK.
+
+Memory text, your metadata, entity aliases, and an event's provenance, owner and actor ids are carried as they are: the SDK cannot know that you put a password in one of them. A store made with `store_raw=False` carries hashes, not text. Memories you forget after a backup are still in that file.
+
+**Keep the recovery secret.** A lost secret cannot be recovered, and the file cannot be opened without it.
+
+**Restoring** always writes a new file. It never touches the source store, never overwrites, and refuses a wrong secret or a damaged or incomplete file before a store appears. Restoring the same backup again is refused while the first copy exists; move or delete that copy first. A restore of only some collections is labelled partial.
+
+**Without this SDK**, the file is a standard [age](https://c2sp.org/age) file holding gzipped JSON Lines: `age -d my.pdmbackup | gunzip`.
 
 ### Field State
 
@@ -1145,6 +1191,10 @@ pdm-cli sync --store ./my_app.db --token eyJ... --direction push
 
 # Launch visual dashboard (requires: pip install "pdm-memory[ui]")
 pdm-cli ui --store ./my_app.db --port 8080
+
+# Encrypted backup and restore (requires: pip install "pdm-memory[backup]")
+pdm-cli --user alice backup --store ./my_app.db --out ./alice.pdmbackup
+pdm-cli restore ./alice.pdmbackup
 ```
 
 ### PDM Explorer (Visual Dashboard)
