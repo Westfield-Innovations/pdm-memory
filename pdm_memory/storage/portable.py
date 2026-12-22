@@ -42,6 +42,7 @@ from pdm_memory.storage.portable_errors import (
     DiskFullError,
     DriveUnsafeError,
     KeyMistypedError,
+    SaveUncertainError,
     StoreDamagedError,
     StoreExistsError,
     StoreInUseError,
@@ -451,6 +452,16 @@ class PortableStore:
         with self._lock:
             yield
 
+    @contextmanager
+    def _block(self) -> Generator[None]:
+        """One transaction. The caller holds the lock."""
+        try:
+            with self.driver.transaction():
+                yield
+        except SaveUncertainError:
+            self._close()  # nothing more is written until the drive is looked at again
+            raise
+
     def _require(self, collection_id: str) -> None:
         query = "SELECT 1 FROM pdm_store_collections WHERE id = ?"
         if self.driver._conn().execute(query, (collection_id,)).fetchone() is None:
@@ -465,7 +476,7 @@ class PortableStore:
 
     def create_collection(self, name: str) -> StoreCollection:
         name = _collection_name(name)
-        with self._turn(), self.driver.transaction():
+        with self._turn(), self._block():
             row = _insert_collection(self.driver, name)
         return _stored_collection(row)
 
@@ -483,7 +494,7 @@ class PortableStore:
         with self._lock:
             self._holder = threading.get_ident()
             try:
-                with self.driver.transaction():
+                with self._block():
                     self._require(collection_id)
                     yield _BlockMemory(storage=self.driver, user=collection_id)
             finally:

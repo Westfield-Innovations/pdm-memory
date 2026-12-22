@@ -29,6 +29,7 @@ from pdm_memory.storage.portable_errors import (
     DiskFullError,
     DriveUnsafeError,
     KeyMistypedError,
+    SaveUncertainError,
     StoreDamagedError,
     StoreExistsError,
     StoreInUseError,
@@ -596,3 +597,28 @@ def test_closing_the_memory_of_a_block_does_not_close_the_store(store):
             memory.save("saved after close", tags=TAGS)
     with store.use(personal(store)) as memory:
         assert memory.count() == 2
+
+
+def test_an_uncertain_save_closes_the_store(store_folder):
+    store = open_store(store_folder, KEY)
+    home = personal(store)
+    real = store.driver._connection
+
+    class CommitFails:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def commit(self):
+            real.commit()  # the drive took it and then stopped answering
+            error = portable.sqlcipher().OperationalError("gone")
+            error.sqlite_errorcode = 778
+            raise error
+
+    store.driver._connection = CommitFails()
+    with pytest.raises(SaveUncertainError), store.use(home) as memory:
+        memory.save("maybe saved", tags=TAGS, idempotency_key="unsure")
+    with pytest.raises(StoreMissingError):
+        store.collections()
+    assert open_elsewhere(store_folder) == "opened"
+    with open_store(store_folder, KEY) as again:
+        assert again.find_save(home, idempotency_key="unsure", text="maybe saved")

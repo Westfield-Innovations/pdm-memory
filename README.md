@@ -1267,7 +1267,7 @@ with open_store("./PDM Memory", memory_key) as store:
 ```
 
 - **Losing the key loses the memory.** There is no reset.
-- A `use` block is saved together or not at all. If it raises `SaveUncertainError`, the drive stopped answering during the save: reopen the store and ask `store.find_save(...)`, which needs the `idempotency_key` the save was given.
+- A `use` block is saved together or not at all. If it raises `SaveUncertainError`, the drive stopped answering during the save and the store has closed: open it again and ask `store.find_save(...)` with the `idempotency_key` the save was given. Use a block's `memory` only inside its block.
 - One program has a store open at a time. Errors are `StoreError` subclasses with a stable `code`.
 - Copy or move the folder only while the store is closed. File sizes and times stay visible; nothing else is readable without the key.
 - The database is encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) through `sqlcipher3`, used under its BSD-style licence. An application that ships it must show [that licence notice](https://www.zetetic.net/sqlcipher/license/).
