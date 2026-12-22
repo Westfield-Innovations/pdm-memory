@@ -259,7 +259,11 @@ class TestSnapshotOnPostgres:
 class TestBackupFromPostgres:
     def test_an_eventful_store_restores_as_it_was(self, driver, user, tmp_path):
         from pdm_memory import Memory
-        from pdm_memory.io.backup import BackupCollection, new_recovery_secret, open_backup
+        from pdm_memory.io.backup import (
+            BackupCollection,
+            new_recovery_secret,
+            open_backup,
+        )
         from pdm_memory.io.restore import prepare_restore
         from pdm_memory.io.store_backup import backup_store
 
