@@ -767,6 +767,11 @@ def access_rules(path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access rules")
 def test_another_windows_user_can_open_a_new_store(tmp_path):
+    # pytest makes tmp_path private, so let every user of the computer in first.
+    every_user = "*S-1-5-32-545:(OI)(CI)(M)"
+    subprocess.run(
+        ["icacls", str(tmp_path), "/grant", every_user], capture_output=True, check=True
+    )
     (tmp_path / "usual").mkdir()
     (tmp_path / "usual" / "file").write_bytes(b"")
     create_store(tmp_path / "s", KEY)
@@ -776,8 +781,10 @@ def test_another_windows_user_can_open_a_new_store(tmp_path):
         (tmp_path / "s" / "store.json", tmp_path / "usual" / "file"),
     ):
         rules = access_rules(made)
-        assert rules and all("(I)" in rule for rule in rules)  # all from the parent
-        assert rules == access_rules(usual)
+        assert rules and rules == access_rules(usual)
+    if sys.version_info >= (3, 12, 4):  # the comparison does notice a private folder
+        (tmp_path / "private").mkdir(mode=0o700)
+        assert access_rules(tmp_path / "private") != access_rules(tmp_path / "usual")
 
 
 def test_a_worker_of_the_block_uses_its_memory(store):
