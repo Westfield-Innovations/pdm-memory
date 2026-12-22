@@ -222,6 +222,8 @@ class PortableSQLiteDriver(EventfulSQLiteDriver):
         One unchanging view, for a backup. Other threads' calls wait until it ends.
 
         It is refused while a transaction is open, and cannot be written through.
+        Do not wait inside it for another thread that uses this store: that thread
+        is waiting for the snapshot to end.
         """
         with self._call(), super().read_snapshot() as snapshot:
             self._reader = threading.get_ident()
