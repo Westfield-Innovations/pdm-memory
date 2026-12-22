@@ -9,7 +9,9 @@ import pytest
 
 from pdm_memory import Memory
 from pdm_memory.claims import Claim
+from pdm_memory.io import restore as restore_module
 from pdm_memory.io.backup import (
+    RECORD_TYPES,
     BackupCollection,
     InvalidBackupError,
     open_backup,
@@ -339,3 +341,32 @@ def test_the_label_holds_no_memory_text(tmp_path):
     (label,) = info._conn().execute("SELECT info FROM pdm_restores").fetchone()
     assert "green" not in label and json.loads(label)["backup_id"] == result.backup_id
     info.close()
+
+
+EVERY_KIND = [
+    build.drawer("general"), build.drawer("empty"), build.source_event("e"), build.entity("p"),
+    build.entity("q"), build.old("a", "b"), build.memory("b", revision=2, supersedes="a"),
+    build.memory("n"), build.mention("t"), build.link("b", "n"),
+    build.field_membership("f", "p"), build.memory_field("g", "n"),
+    build.relationship("r", "p", "q"), build.coverage_gap("sensor"),
+]
+
+
+@pytest.mark.parametrize("lost", [
+    *((kind, None) for kind in RECORD_TYPES if kind != "memory"),
+    ("memory", "current"), ("memory", "superseded"),
+], ids=lambda lost: "-".join(filter(None, lost)))
+def test_a_row_of_any_type_lost_while_loading_is_noticed(lost, tmp_path, monkeypatch):
+    real = restore_module._Loader.add
+
+    def losing(self, record):
+        name = record.data.get("domain")
+        # The general drawer comes back with its memories; the empty one does not.
+        if (record.type, record.data.get("status")) != lost or name == "general":
+            real(self, record)
+
+    file = file_of(tmp_path / "f.pdmbackup", EVERY_KIND)
+    monkeypatch.setattr(restore_module._Loader, "add", losing)
+    with pytest.raises(InvalidBackupError, match="does not match"):
+        prepare_restore(file, SECRET, tmp_path / "new.db")
+    assert [item.name for item in tmp_path.iterdir()] == ["f.pdmbackup"]

@@ -1,5 +1,6 @@
 """What a local backup carries, and what stays behind."""
 
+import dataclasses
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from pdm_memory.io.backup import (
     BackupCollection,
     BackupSourceError,
     DestinationError,
+    InvalidBackupError,
     new_recovery_secret,
     open_backup,
     verify_backup,
@@ -405,3 +407,34 @@ def test_a_revision_number_that_comes_back_is_not_counted(mem, tmp_path):
     link_revisions(mem, "a", "b", texts=["old one", "newest"])
     manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
     assert "metadata_revision" not in manifest.omitted
+
+
+def test_a_file_that_reads_back_differently_is_not_offered(mem, tmp_path, monkeypatch):
+    real = store_backup.write_backup
+
+    def misreporting(*args, **kwargs):
+        return dataclasses.replace(real(*args, **kwargs), omitted={"something": 1})
+
+    mem.save("fact", tags=TAGS)
+    monkeypatch.setattr(store_backup, "write_backup", misreporting)
+    with pytest.raises(InvalidBackupError, match="does not read back"):
+        mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert not list(tmp_path.glob("*b.pdmbackup*"))
+
+
+def test_the_same_coverage_gap_in_two_collections_is_two_rows(tmp_path):
+    driver = SQLiteDriver(str(tmp_path / "s.db"))
+    for user in ("u", "v"):
+        driver.save_coverage_gap(user, "sensor", START, END)
+    manifest = backup_store(
+        driver, tmp_path / "b.pdmbackup", SECRET,
+        collections=[BackupCollection("u", "u"), BackupCollection("v", "v")],
+    )
+    driver.close()
+    assert manifest.counts == {"u": {"coverage_gap": 1}, "v": {"coverage_gap": 1}}
+
+
+def test_an_earlier_revision_that_is_not_there_is_counted(mem, tmp_path):
+    mem.save("fact", tags=TAGS, metadata={"supersedes": "not-in-the-store"})
+    manifest = mem.backup(tmp_path / "b.pdmbackup", SECRET)
+    assert manifest.omitted == {"outside_references": 1}
