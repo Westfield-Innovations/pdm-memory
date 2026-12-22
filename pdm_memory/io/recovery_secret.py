@@ -31,7 +31,7 @@ def _check_characters(label: str, body: str) -> str:
 
 
 def _canonical(label: str, characters: str) -> str:
-    groups = [characters[start:start + 4] for start in range(0, len(characters), 4)]
+    groups = [characters[start : start + 4] for start in range(0, len(characters), 4)]
     return "-".join([label, *groups])
 
 
@@ -46,7 +46,7 @@ def normalize_recovery_secret(text: str, *, label: str = "PDM") -> str:
     label = _checked_label(label)
     characters = "".join(text.upper().split()).replace("-", "")
     if characters.startswith(label) and len(characters) == len(label) + _LENGTH:
-        characters = characters[len(label):]
+        characters = characters[len(label) :]
     characters = characters.translate(_LOOKALIKES)
     body = characters[:_BODY_LENGTH]
     if (
