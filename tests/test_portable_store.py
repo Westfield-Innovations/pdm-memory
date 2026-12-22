@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import uuid
 
 import pytest
@@ -32,6 +33,7 @@ from pdm_memory.storage.portable_errors import (  # noqa: E402
     StoreMissingError,
     StoreNewerError,
     StoreOlderCopyError,
+    UnknownCollectionError,
     WrongKeyError,
     WrongStoreError,
 )
@@ -307,3 +309,121 @@ def test_the_key_is_never_shown(store_folder, caplog):
     for text in shown:
         for secret in (KEY, KEY[7:11] + "-", "89AB", hex_key):
             assert secret not in text
+
+
+@pytest.fixture()
+def store(store_folder):
+    with open_store(store_folder, KEY) as store:
+        yield store
+
+
+TAGS = ["one", "two", "three"]
+
+
+def personal(store):
+    return store.collections()[0].id
+
+
+def test_a_new_store_has_its_first_collection_and_takes_more(store):
+    family = store.create_collection("  Family ")
+    again = store.create_collection("Family")
+    assert [c.name for c in store.collections()] == ["Personal", "Family", "Family"]
+    assert family.id != again.id and family.created_at.tzinfo is not None
+    with pytest.raises(ValueError):
+        store.create_collection("   ")
+
+
+def test_collections_do_not_see_each_other(store):
+    home, work = personal(store), store.create_collection("Work").id
+    ids = []
+    for collection, drawer in ((home, "kitchen"), (work, "plant")):
+        with store.use(collection) as memory:
+            ids.append(memory.save("the valve is blue", tags=TAGS, drawer=drawer))
+    assert ids[0] != ids[1]
+    with store.use(home) as memory:
+        assert memory.count() == 1
+        assert [hit.id for hit in memory.recall("valve", k=5)] == [ids[0]]
+        assert [drawer.domain for drawer in memory.list_drawers()] == ["kitchen"]
+
+
+def test_a_block_is_saved_together_or_not_at_all(store):
+    with pytest.raises(KeyError):
+        with store.use(personal(store)) as memory:
+            memory.save("first of two", tags=TAGS)
+            raise KeyError("the app failed")
+    with store.use(personal(store)) as memory:
+        assert memory.count() == 0
+
+
+def test_blocks_from_many_threads_take_turns(store):
+    collection, errors = personal(store), []
+
+    def work(worker):
+        try:
+            for number in range(25):
+                with store.use(collection) as memory:
+                    memory.save(f"worker {worker} fact {number}", tags=TAGS)
+        except Exception as error:  # noqa: BLE001 - collected for the assertion
+            errors.append(error)
+
+    threads = [threading.Thread(target=work, args=(worker,)) for worker in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    with store.use(collection) as memory:
+        assert errors == [] and memory.count() == 200
+
+
+def test_a_nested_block_is_refused(store):
+    with store.use(personal(store)) as memory:
+        memory.save("kept", tags=TAGS)
+        with pytest.raises(RuntimeError):
+            with store.use(personal(store)):
+                pass
+        with pytest.raises(RuntimeError):
+            store.close()
+        assert store.collections() and memory.count() == 1
+    with store.use(personal(store)) as memory:
+        assert memory.count() == 1
+
+
+def test_a_block_has_no_way_to_the_cloud(store):
+    with store.use(personal(store)) as memory:
+        assert memory._token is None and memory._storage is store.driver
+
+
+def test_find_save_by_key_and_by_text(store):
+    home = personal(store)
+    text = "the meter is in the hall"
+    with store.use(home) as memory:
+        saved = memory.save(text, tags=TAGS, idempotency_key="first")
+    with store.use(home) as memory:
+        assert memory.save(text, tags=TAGS, idempotency_key="second") == saved
+    with pytest.raises(KeyError):
+        with store.use(home) as memory:
+            memory.save("never kept", tags=TAGS, idempotency_key="third")
+            raise KeyError
+    assert store.find_save(home, idempotency_key="first", text="anything") == saved
+    assert store.find_save(home, idempotency_key="second", text=f"  {text} ") == saved
+    assert store.find_save(home, idempotency_key="third", text="never kept") is None
+
+
+def test_an_unknown_collection_is_refused(store):
+    with pytest.raises(UnknownCollectionError):
+        with store.use("no-such-collection"):
+            pytest.fail("the block ran")
+    with pytest.raises(UnknownCollectionError):
+        store.find_save("no-such-collection", idempotency_key="a", text="b")
+    assert store.collections()
+
+
+def test_a_closed_store_refuses_work(store):
+    collection = personal(store)
+    store.close()
+    for call in (store.collections, lambda: store.create_collection("late")):
+        with pytest.raises(StoreMissingError):
+            call()
+    with pytest.raises(StoreMissingError):
+        with store.use(collection):
+            pytest.fail("the block ran")
