@@ -58,7 +58,7 @@ def test_a_corrected_memory_returns_with_its_history(tmp_path):
 def rich_store(tmp_path):
     with Memory(str(tmp_path / "rich.db"), user="u") as mem:
         base = mem.save("the pantry jar is green", tags=["jar", "colour", "pantry"])
-        mem.save("jars are washed on Sunday", tags=["jar", "chore", "sunday"], shape="pattern")
+        mem.save("jars are washed on Sunday", tags=["jar", "chore", "sunday"], shape="behavioral")
         resting = mem.save(
             "buy a green label for the jar", tags=["jar", "label", "shop"], rests_on=[base]
         )
@@ -146,7 +146,12 @@ def rows_of(path):
                 user = driver._conn().execute(f"SELECT user FROM {table} LIMIT 1").fetchone()
                 assert user is not None, table
                 tables[table] = [
-                    {key: row[key] for key in row.keys() if key != "user"}  # noqa: SIM118
+                    {
+                        # The order of metadata keys carries no meaning.
+                        key: json.loads(row[key]) if key == "metadata" else row[key]
+                        for key in row.keys()  # noqa: SIM118
+                        if key != "user"
+                    }
                     for row in snapshot.rows(table, user[0])
                 ]
             return tables
