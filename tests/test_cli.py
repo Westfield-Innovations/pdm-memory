@@ -4,6 +4,8 @@ import re
 from io import StringIO
 from unittest.mock import patch
 
+import pytest
+
 
 def run_cli(args: list) -> tuple[str, int]:
     """Run CLI and capture stdout output."""
@@ -305,6 +307,19 @@ class TestCLIBackup:
             ["backup", "--store", str(tmp_path / "typo.db"), "--out", str(tmp_path / "b")]
         )
         assert code == 1 and "typo.db" in errors and list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("url", ["sqlite:///typo.db", "file:typo.db", "file:///typo.db"])
+    def test_backup_of_a_missing_store_url_creates_nothing(self, url, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        printed, errors, code = run_cli_err(["backup", "--store", url, "--out", "b"])
+        assert code == 1 and "PDM-" not in printed + errors
+        assert list(tmp_path.iterdir()) == []
+
+    def test_backup_reads_a_store_given_as_a_url(self, tmp_path, monkeypatch):
+        self._store(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        printed, _, code = run_cli_err(["backup", "--store", "sqlite:///s.db", "--out", "b"])
+        assert code == 0 and "(1 memories)" in printed
 
     def test_restore_shows_a_preview_and_asks(self, tmp_path):
         out, secret = self._backed_up(tmp_path)

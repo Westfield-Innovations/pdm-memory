@@ -336,16 +336,20 @@ def cmd_backup(args: argparse.Namespace) -> None:
 
     from pdm_memory import Memory
     from pdm_memory.io.backup import BackupError, new_recovery_secret
+    from pdm_memory.storage.factory import _resolve_scheme, _sqlite_path_from_url
 
     user = _require_user(args)
-    # Opening a mistyped path would create an empty store and back that up.
-    if "://" not in args.store and not Path(args.store).is_file():
-        _fail(f"There is no store at {args.store}.")
     secret = new_recovery_secret()
     try:
+        # Opening a mistyped path would create an empty store and back that up.
+        scheme, store = _resolve_scheme(args.store)
+        if scheme == "sqlite":
+            path = _sqlite_path_from_url(store) if "://" in store else store
+            if not Path(path).is_file():
+                _fail(f"There is no store at {path}.")
         with Memory(store=args.store, user=user) as mem:
             manifest = mem.backup(args.out, secret)
-    except (BackupError, OSError, ImportError) as error:
+    except (BackupError, OSError, ImportError, ValueError) as error:
         _fail(error)
     counts = manifest.counts.get(user, {})
     print(f"Backup written to {args.out} ({counts.get('memory_current', 0)} memories).")
