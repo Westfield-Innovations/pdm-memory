@@ -905,3 +905,22 @@ def test_a_store_does_not_depend_on_the_cipher_defaults(tmp_path):
     finally:
         process.execute("PRAGMA cipher_default_compatibility = 4")
         process.close()
+
+
+def test_damage_to_the_first_page_does_not_blame_only_the_key(store_folder):
+    database = store_folder / "memory.pdmstore"
+    whole = database.read_bytes()
+    database.write_bytes(bytes(4096) + whole[4096:])
+    with pytest.raises(WrongKeyError, match="or the start of the file is damaged"):
+        open_store(store_folder, KEY)
+
+
+@pytest.mark.parametrize("size", [1000, 4096 * 3 + 1])
+@pytest.mark.parametrize("journal", [False, True])
+def test_a_file_that_ends_inside_a_page_is_damage(store_folder, size, journal):
+    database = store_folder / "memory.pdmstore"
+    database.write_bytes(database.read_bytes()[:size])
+    if journal:  # what a store that was not closed cleanly leaves: nothing to undo
+        (store_folder / "memory.pdmstore-journal").write_bytes(bytes(512))
+    with pytest.raises(StoreDamagedError):
+        open_store(store_folder, KEY)

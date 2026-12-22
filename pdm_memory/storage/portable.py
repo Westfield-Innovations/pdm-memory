@@ -68,6 +68,7 @@ _DATABASE_FILE = "memory.pdmstore"
 _FORMAT = "pdm-store"
 _FORMAT_VERSION = 1
 _JOURNAL_SUFFIX = "-journal"
+_PAGE_SIZE = 4096  # of cipher format 4
 _NOT_READABLE = frozenset(
     {11, 26}
 )  # corrupt, not a database: what a wrong key looks like
@@ -301,7 +302,10 @@ def _check_key(database: Path, database_key: bytes) -> None:
     """Refuse a wrong key without writing to the drive, journal left by a crash included."""
     dbapi2 = sqlcipher()
     journal = database.with_name(database.name + _JOURNAL_SUFFIX)
-    if database.stat().st_size == 0:  # any key "opens" an empty file
+    size = database.stat().st_size
+    unfinished = journal.is_file() and journal.stat().st_size
+    # Any key "opens" an empty file. Only a journal can explain part of a page.
+    if size == 0 or (size % _PAGE_SIZE and not unfinished):
         raise StoreDamagedError()
     try:
         _read_once(database, database_key, mode="ro&immutable=1")
@@ -309,7 +313,7 @@ def _check_key(database: Path, database_key: bytes) -> None:
     except dbapi2.Error as error:
         if _code_of(error) not in _NOT_READABLE:
             raise
-        if not (journal.is_file() and journal.stat().st_size):
+        if not unfinished:
             raise (
                 WrongKeyError() if _code_of(error) == 26 else StoreDamagedError()
             ) from None
@@ -317,11 +321,14 @@ def _check_key(database: Path, database_key: bytes) -> None:
     with tempfile.TemporaryDirectory() as folder:
         for source in (database, journal):
             shutil.copyfile(source, Path(folder) / source.name)
+        copy = Path(folder) / database.name
         try:
-            _read_once(Path(folder) / database.name, database_key, mode="rw")
+            _read_once(copy, database_key, mode="rw")
         except dbapi2.Error as error:
             if _code_of(error) != 26:
                 raise
+            if copy.stat().st_size % _PAGE_SIZE:
+                raise StoreDamagedError() from None
             raise WrongKeyError() from None
 
 

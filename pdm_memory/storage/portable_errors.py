@@ -24,7 +24,9 @@ class KeyMistypedError(StoreError):
 
 class WrongKeyError(StoreError):
     code = "wrong_key"
-    message = "That key does not open this memory. Nothing was changed."
+    message = (
+        "Wrong key, or the start of the file is damaged. Nothing was changed."
+    )
 
 
 class StoreMissingError(StoreError):
