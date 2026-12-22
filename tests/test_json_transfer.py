@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
@@ -292,3 +294,32 @@ def test_the_cli_turns_an_unreadable_file_into_one_line(tmp_path, capsys):
         _cli(tmp_path, str(path))
     assert exit_info.value.code == 1
     assert "Import failed:" in capsys.readouterr().err
+
+
+def test_a_backup_file_points_to_restore(tmp_path):
+    from pdm_memory import Memory
+    from pdm_memory.io.backup import new_recovery_secret
+
+    with Memory(str(tmp_path / "s.db"), user="u") as mem:
+        mem.save("x", tags=["a", "b", "c"])
+        mem.backup(tmp_path / "b.pdmbackup", new_recovery_secret())
+        with pytest.raises(ValueError, match="pdm-cli restore"):
+            mem.import_json(tmp_path / "b.pdmbackup")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_an_export_can_be_imported_from_a_pipe(mem, tmp_path):
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    records = [{"compressed_fact": "from a pipe", "intent_tags": ["a", "b", "c"]}]
+    text = json.dumps({"version": "1", "records": records})
+    writer = threading.Thread(target=pipe.write_text, args=(text,), daemon=True)
+    writer.start()
+    done: list = []
+    reader = threading.Thread(target=lambda: done.append(mem.import_json(pipe)), daemon=True)
+    reader.start()
+    reader.join(5)
+    if reader.is_alive():  # a second open waits for a second writer: let it end
+        pipe.write_text("{}")
+        reader.join(5)
+    assert mem.count() == 1

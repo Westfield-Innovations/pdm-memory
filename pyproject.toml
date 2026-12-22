@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdm-memory"
-version = "0.2.9"
+version = "0.3.0"
 description = "Pressure-Driven Memory (PDM) — persistent, resonance-based memory for AI apps."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -44,6 +44,13 @@ postgres = [
 connector = [
     "mcp>=1.8",
 ]
+backup = [
+    "cryptography>=42",
+]
+portable = [
+    "sqlcipher3>=0.7",
+    "cryptography>=42",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -60,6 +67,9 @@ dev = [
     "mcp>=1.8",               # the connector suite is skipped without it
     "mypy>=1.10",
     "ruff==0.16.0",            # pinned: formatting differs between releases
+    "cryptography>=42",
+    "sqlcipher3>=0.7",
+    "pyrage>=1.4",             # reads and writes backup files independently, in tests
 ]
 
 [project.scripts]

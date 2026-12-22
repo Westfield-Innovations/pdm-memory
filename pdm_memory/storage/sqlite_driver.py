@@ -28,13 +28,19 @@ import json
 import logging
 import sqlite3
 import threading
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 from pdm_memory.core.signature import DrawerInfo, LinkRow, SignatureRecord
-from pdm_memory.storage.base import BaseStorage, SaveBatchResult, UpdateBatchResult
+from pdm_memory.storage.base import (
+    BACKUP_TABLES,
+    BaseStorage,
+    SaveBatchResult,
+    StoreSnapshot,
+    UpdateBatchResult,
+)
 from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_SQLITE,
@@ -129,13 +135,14 @@ class SQLiteDriver(BaseStorage):
     """
 
     _CHUNK_SIZE = 500
+    _JOURNAL_MODE = "WAL"
 
     def __init__(self, db_path: str = "./pdm_memory.db", store_raw: bool = True) -> None:
         self.db_path = db_path
         self.store_raw = store_raw
         self._local = threading.local()
         conn = self._conn()
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(f"PRAGMA journal_mode={self._JOURNAL_MODE}")
         conn.executescript(SCHEMA_SQLITE)
         apply_sqlite_migrations(conn)
         conn.commit()
@@ -159,6 +166,43 @@ class SQLiteDriver(BaseStorage):
             if depth == 0:
                 conn.rollback()
             raise
+
+    @contextmanager
+    def read_snapshot(self) -> Generator[StoreSnapshot]:
+        """A plain read transaction: no second connection and no journal mode change."""
+        conn = self._conn()
+        if getattr(self._local, "txn_depth", 0) or conn.in_transaction:
+            raise RuntimeError("a snapshot cannot be taken inside an open transaction")
+        (query_only,) = conn.execute("PRAGMA query_only").fetchone()
+        conn.execute("PRAGMA query_only = ON")  # a save in the block raises, not vanishes
+        conn.execute("BEGIN")
+        self._local.txn_depth = 1  # nothing commits the read away
+        try:
+            # The first read is what fixes what the snapshot sees.
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+
+            def fetch(table: str, user: str) -> Iterator[sqlite3.Row]:
+                # ``+user`` keeps to the index of the order columns, so nothing is
+                # sorted in memory. pdm_signatures and the gaps have an index for both.
+                owner = "user" if table in ("pdm_signatures", "pdm_coverage_gaps") else "+user"
+                yield from conn.execute(
+                    f"SELECT * FROM {table} WHERE {owner} = ? ORDER BY {BACKUP_TABLES[table]}",
+                    (user,),
+                )
+
+            yield StoreSnapshot(tables, fetch)
+        finally:
+            self._local.txn_depth = 0
+            conn.rollback()
+            conn.execute(f"PRAGMA query_only = {int(query_only)}")
+
+    def _row(self, memory_id: str, user: str) -> SignatureRecord | None:
+        query = "SELECT * FROM pdm_signatures WHERE id = ? AND user = ?"
+        row = self._conn().execute(query, (memory_id, user)).fetchone()
+        return mapping_to_record(row) if row else None
 
     def _commit_if_idle(self, conn: sqlite3.Connection) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:

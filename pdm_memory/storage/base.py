@@ -17,10 +17,11 @@ from __future__ import annotations
 import builtins
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pdm_memory.core.signature import DrawerInfo, LinkRow, SignatureRecord
 from pdm_memory.storage.schema import carried_of
@@ -40,6 +41,39 @@ class UpdateBatchResult:
     index: int
     id: str | None
     error: str | None = None
+
+
+# The tables behind the backup record types, each with the columns it is read in order of.
+BACKUP_TABLES: dict[str, str] = {
+    "pdm_drawers": "domain",
+    "pdm_source_events": "id",
+    "pdm_entities": "id",
+    "pdm_signatures": "id",
+    "pdm_entity_mentions": "id",
+    "pdm_links": "pressure_id, neighbor_id, kind",
+    "pdm_field_memberships": "id",
+    "pdm_signature_field_memberships": "id",
+    "pdm_relationships": "id",
+    "pdm_coverage_gaps": "source, gap_from, gap_to",
+}
+
+
+class StoreSnapshot:
+    """Rows of one store as they were when the snapshot was opened."""
+
+    def __init__(
+        self,
+        tables: set[str],
+        fetch: Callable[[str, str], Iterator[Mapping[str, Any]]],
+    ) -> None:
+        self._tables = tables
+        self._fetch = fetch
+
+    def rows(self, table: str, user: str) -> Iterator[Mapping[str, Any]]:
+        """The rows of ``user`` in ``table``; none if this store has no such table."""
+        if table not in BACKUP_TABLES:
+            raise ValueError(f"not a backup table: {table!r}")
+        return self._fetch(table, user) if table in self._tables else iter(())
 
 
 class BaseStorage(ABC):
@@ -155,6 +189,27 @@ class BaseStorage(ABC):
         ``min_carried``: only rows whose carried number (P × V, 0–100) is at least this.
         """
         ...
+
+    def read_snapshot(self) -> AbstractContextManager[StoreSnapshot]:
+        """One consistent read of the whole store, on the connection it already has."""
+        raise NotImplementedError(f"{type(self).__name__} cannot be read in one snapshot")
+
+    def earlier_revision(
+        self, memory_id: str, user: str = "default"
+    ) -> SignatureRecord | None:
+        """The deleted revision ``memory_id`` supersedes, if each names the other."""
+        head = self._row(memory_id, user)
+        previous = head.metadata.get("supersedes") if head else None
+        if not isinstance(previous, str):
+            return None
+        record = self._row(previous, user)
+        if record is None or not record.is_deleted:
+            return None
+        return record if record.metadata.get("superseded_by") == memory_id else None
+
+    def _row(self, memory_id: str, user: str) -> SignatureRecord | None:
+        """The signature row, deleted or not. A store that keeps revisions defines it."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no revisions")
 
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         """Store *rows*; the first write of a (pressure, neighbour, kind) stands. Returns how many are new."""

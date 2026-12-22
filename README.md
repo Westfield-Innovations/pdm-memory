@@ -51,7 +51,7 @@ Your LLM forgets everything between conversations. The standard fix — stuff a 
 ## Table of Contents
 
 0. [Documentation](https://azus.ai/support)
-1. [Privacy Mode](#-privacy-mode-local-sqlite)
+1. [Privacy Mode](#-privacy-mode-local-sqlite) ([Back up and restore](#back-up-and-restore))
 2. [Ecosystem Mode](#-ecosystem-mode-azus-cloud)
 3. [LLM Adapters](#-llm-adapters)
 4. [Guarded Agents (GAA & Torsion)](#-guarded-agents-gaa--torsion)
@@ -359,6 +359,52 @@ mem.save_many(
 
 - `mem.delete(id)` → soft-delete (`is_deleted`) when the API supports it; cloud list/get hide those rows.
 - Permanent removal is storage-level `hard_delete` (CloudDriver), not the default Memory facade API.
+
+### Back up and restore
+
+One encrypted file holds everything a user has in a local store (SQLite or Postgres), and restores completely into a new SQLite store: same ids, text, history and recall.
+
+```bash
+pip install "pdm-memory[backup]"
+
+pdm-cli --user alice backup --store ./my_app.db --out ./alice.pdmbackup
+# prints a new recovery secret, once
+pdm-cli restore ./alice.pdmbackup
+# asks for the secret, shows what is in the file, then asks before writing
+```
+
+`restore` takes `--to PATH`, `--collection ID ...`, `--as-user U` and `--yes`. There is no option for the secret.
+
+```python
+from pdm_memory import Memory
+from pdm_memory.io.backup import new_recovery_secret
+from pdm_memory.io.restore import prepare_restore
+
+secret = new_recovery_secret()
+with Memory("./my_app.db", user="alice") as mem:
+    mem.backup("alice.pdmbackup", secret)
+# Show `secret` to the person now. It is stored nowhere.
+
+with prepare_restore("alice.pdmbackup", secret, "./restored.db") as prepared:
+    print(prepared.preview.manifest.counts)   # nothing is at ./restored.db yet
+    result = prepared.commit()                # result.users: the user for each collection
+```
+
+**What is left out**
+
+- Forgotten memories, with their earlier revisions. An earlier revision of a memory you still have is kept and returned by `mem.history(memory_id)`.
+- Events, entities, mentions, field rows and drawers that no carried memory reaches.
+- References to anything not carried, and connection ids. A validated claim whose support lies outside the backup comes back reopened.
+- The consequence ledger, the goal loop and guarded effects. They are separate stores.
+- A `cloud` store cannot be backed up from the SDK.
+
+Memory text, your metadata, entity aliases, and an event's provenance, owner and actor ids are carried as they are: the SDK cannot know that you put a password in one of them. A store made with `store_raw=False` carries hashes, not text. Memories you forget after a backup are still in that file.
+
+**Keep the recovery secret.** A lost secret cannot be recovered, and the file cannot be opened without it.
+
+**Restoring** always writes a new file. It never touches the source store, never overwrites, and refuses a wrong secret or a damaged or incomplete file before a store appears. A second restore of the same backup is refused if the destination is already a copy of it, and `pdm-cli restore` also checks the `pdm-restored-*.db` files in the destination's folder. A copy under another name or in another folder is not seen, so restoring elsewhere makes another copy. A restore of only some collections is labelled partial.
+
+**Without this SDK**, the file is a standard [age](https://c2sp.org/age) file holding gzipped JSON Lines: `age -d my.pdmbackup | gunzip`.
 
 ### Field State
 
@@ -1145,6 +1191,10 @@ pdm-cli sync --store ./my_app.db --token eyJ... --direction push
 
 # Launch visual dashboard (requires: pip install "pdm-memory[ui]")
 pdm-cli ui --store ./my_app.db --port 8080
+
+# Encrypted backup and restore (requires: pip install "pdm-memory[backup]")
+pdm-cli --user alice backup --store ./my_app.db --out ./alice.pdmbackup
+pdm-cli restore ./alice.pdmbackup
 ```
 
 ### PDM Explorer (Visual Dashboard)
@@ -1193,6 +1243,37 @@ Four tools:
 - `pdm_explain` — why one memory holds the pressure it holds.
 
 It runs over stdio by default. `PDM_CONNECTOR_TRANSPORT=streamable-http` serves it at `http://127.0.0.1:8000/mcp` instead, on this machine only. `python -m pdm_memory.connector` works too. If it can't start (no `PDM_STORE`, a wrong path, no token for the cloud store), it says why on stderr and exits.
+
+### Encrypted portable store
+
+A folder holding one encrypted memory, which can be carried to another computer on a USB drive. It never uses the cloud.
+
+```bash
+pip install "pdm-memory[portable]"
+```
+
+```python
+from pdm_memory.storage.portable import create_store, new_memory_key, open_store
+
+memory_key = new_memory_key()   # PDMKEY-XXXX-...
+# Show the key to the person now and have them write it down. It is stored nowhere.
+create_store("./PDM Memory", memory_key)
+
+with open_store("./PDM Memory", memory_key) as store:
+    personal = store.collections()[0]
+    with store.use(personal.id) as memory:
+        memory.save("The stop valve is under the stairs", tags=["home", "water", "valve"])
+    # Leaving the block without an error means saved.
+```
+
+- **Losing the key loses the memory.** There is no reset.
+- A `use` block is saved together or not at all. If any save, update or delete in it raises, even where you catch the error, nothing from the block is saved and leaving the block raises. Counts returned by `save_many` are only final once the block ends without an error.
+- Threads started inside a block may use its `memory` and are part of the block. Wait for them before it ends, and do not call `store` from them.
+- If a block raises `SaveUncertainError`, the drive stopped answering during the save and the store has closed: open it again and ask `store.find_save(...)` with the `idempotency_key` the save was given. Use a block's `memory` only inside its block.
+- After an update of the app changes the store's layout, `memory.before-1.pdmstore` (the number is the old version) stays in the folder. It is encrypted with the same key and still holds memories you delete later. You may remove it once the updated store works.
+- One program has a store open at a time. Errors are `StoreError` subclasses with a stable `code`.
+- Copy or move the folder only while the store is closed. File sizes and times stay visible; nothing else is readable without the key.
+- The database is encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) through `sqlcipher3`, used under its BSD-style licence. An application that ships it must show [that licence notice](https://www.zetetic.net/sqlcipher/license/).
 
 ---
 
