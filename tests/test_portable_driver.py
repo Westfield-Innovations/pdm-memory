@@ -18,11 +18,13 @@ from pdm_memory.storage.portable_driver import (  # noqa: E402
     PortableSQLiteDriver,
     derive_database_key,
     open_connection,
+    translate_error,
 )
 from pdm_memory.storage.portable_errors import (  # noqa: E402
     DiskFullError,
     NotSavedError,
     SaveUncertainError,
+    StoreInUseError,
     StoreMissingError,
 )
 
@@ -286,3 +288,29 @@ def test_this_store_can_be_backed_up(driver, memory, tmp_path):
     )
     assert manifest.counts["home"]["memory_current"] == 1
     assert b"the first fact" not in target.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        (13, "disk_full"), (5, "store_in_use"), (6, "store_in_use"), (8, "drive_unsafe"),
+        (1032, "store_missing"), (10, "store_missing"), (778, "store_missing"),
+        (14, "store_missing"), (11, "store_damaged"), (26, "store_damaged"), (1, "not_saved"),
+    ],
+)
+def test_each_sqlite_code_has_a_store_error_without_sql(code, kind):
+    error = dbapi2.OperationalError("near SELECT: the secret text")
+    error.sqlite_errorcode = code
+    translated = translate_error(error)
+    assert translated.code == kind
+    assert "secret" not in str(translated) and "SELECT" not in str(translated)
+
+
+def test_a_commit_that_is_refused_saves_nothing_and_keeps_the_store(driver, memory):
+    real = driver._connection
+    driver._connection = Failing(real, code=5, commit=True)
+    with pytest.raises(StoreInUseError):
+        with driver.transaction():
+            memory.save("refused", tags=["one", "two", "three"])
+    driver._connection = real
+    assert driver.lost is False and memory.count() == 1
