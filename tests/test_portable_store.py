@@ -645,6 +645,38 @@ def test_an_existing_copy_is_kept(store_folder, monkeypatch):
     assert (
         store_folder / "memory.before-1.pdmstore"
     ).read_bytes() == b"an earlier copy"
+    assert (store_folder / "memory.before-1.open-0.pdmstore").stat().st_size > 1000
+
+
+def test_an_update_after_a_failed_one_copies_the_current_memory(
+    store_folder, tmp_path, monkeypatch
+):
+    with open_store(store_folder, KEY) as store:
+        save_one(store, "old")
+
+    def fail(*args):
+        raise portable.sqlcipher().OperationalError("the update failed")
+
+    real = portable.PortableSQLiteDriver
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "PortableSQLiteDriver", fail)
+    with pytest.raises(NotSavedError):
+        open_store(store_folder, KEY)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    monkeypatch.setattr(portable, "PortableSQLiteDriver", real)
+    with open_store(store_folder, KEY) as store:
+        save_one(store, "written after the failed update")
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    open_store(store_folder, KEY).close()
+
+    (copy,) = store_folder.glob("memory.before-1.open-*.pdmstore")
+    old = tmp_path / "old"
+    old.mkdir()
+    shutil.copyfile(store_folder / "store.json", old / "store.json")
+    shutil.copyfile(copy, old / "memory.pdmstore")
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    with open_store(old, KEY) as store:
+        assert sorted(texts(store)) == ["old", "written after the failed update"]
 
 
 def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
@@ -662,7 +694,7 @@ def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
 
 
 def test_an_opening_during_an_update_stops_the_update(store_folder, monkeypatch):
-    def opened_meanwhile(database, version):
+    def opened_meanwhile(database, version, open_count):
         connection = portable.open_connection(
             database,
             portable.derive_database_key(KEY, read_store_id(database.parent)),

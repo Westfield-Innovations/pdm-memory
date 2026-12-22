@@ -346,11 +346,17 @@ def _set_meta(connection: Any, name: str, value: int) -> None:
     )
 
 
-def _keep_a_copy(database: Path, version: int) -> None:
-    """Copy the closed database aside before its tables are changed. An earlier copy stays."""
-    target = database.with_name(f"{database.stem}.before-{version}{database.suffix}")
+def _keep_a_copy(database: Path, version: int, open_count: int) -> None:
+    """
+    Copy the closed database aside before its tables are changed.
+
+    The first copy of a version is never overwritten. A later attempt, after more
+    openings, is copied under a name with the open count, so it is current too.
+    """
+    name = f"{database.stem}.before-{version}"
+    target = database.with_name(f"{name}{database.suffix}")
     if target.exists():
-        return
+        target = database.with_name(f"{name}.open-{open_count}{database.suffix}")
     temporary = target.with_name(f"{target.name}.copying")
     try:
         shutil.copyfile(database, temporary)
@@ -398,7 +404,7 @@ def _take_lock(
             connection.rollback()
             connection.execute("PRAGMA journal_mode=DELETE")  # one whole file to copy
             connection.close()
-            _keep_a_copy(database, version)
+            _keep_a_copy(database, version, open_count)
             connection, _, count_now = _locked_connection(
                 database, database_key, store_id
             )
