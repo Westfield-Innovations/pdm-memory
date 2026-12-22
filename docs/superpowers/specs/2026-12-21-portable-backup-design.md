@@ -2,7 +2,7 @@
 
 Issue: Westfield-Innovations/pdm-memory#68. Spec: "PDM for Everyday Users Build Spec v2", §7 "Define one portable backup format".
 
-Status: approved 2026-12-22. Not built yet. The decisions are listed at the end.
+Status: approved 2026-12-22. Built on `feat/add-portable-backup`. The decisions are listed at the end.
 
 ## Why
 
