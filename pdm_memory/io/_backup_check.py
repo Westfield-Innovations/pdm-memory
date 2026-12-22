@@ -318,7 +318,7 @@ class RecordChecker:
 
     def add(self, record_type: str, collection: str, data: dict[str, Any]) -> dict[str, Any]:
         """Check one record and return its data with every default filled in."""
-        if record_type not in _SPEC:
+        if not isinstance(record_type, str) or record_type not in _SPEC:
             raise UnsupportedBackupError("A record has a type this version does not know.")
         if not isinstance(collection, str) or collection not in self._collections:
             raise InvalidBackupError(f"A {record_type} record names an unknown collection.")
