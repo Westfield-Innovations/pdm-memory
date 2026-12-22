@@ -18,12 +18,16 @@ import shutil
 import tempfile
 import threading
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from pdm_memory.io.backup_errors import RecoverySecretError
 from pdm_memory.io.recovery_secret import new_recovery_secret, normalize_recovery_secret
+from pdm_memory.memory import Memory
 from pdm_memory.storage.drive_policy import DriveFacts, check_drive
 from pdm_memory.storage.portable_driver import (
     PortableSQLiteDriver,
@@ -42,9 +46,11 @@ from pdm_memory.storage.portable_errors import (
     StoreMissingError,
     StoreNewerError,
     StoreOlderCopyError,
+    UnknownCollectionError,
     WrongKeyError,
     WrongStoreError,
 )
+from pdm_memory.storage.schema import hash_fact_text
 
 KEY_LABEL = "PDMKEY"
 STORE_SCHEMA_VERSION = 1
@@ -337,6 +343,17 @@ def open_store(
     return PortableStore(store_id, open_count, driver, reserved)
 
 
+@dataclass(frozen=True)
+class StoreCollection:
+    id: str
+    name: str
+    created_at: datetime
+
+
+def _stored_collection(row: tuple[str, str, str]) -> StoreCollection:
+    return StoreCollection(row[0], row[1], datetime.fromisoformat(row[2]))
+
+
 class PortableStore:
     """An open store. Leaving it as a context manager closes it."""
 
@@ -351,6 +368,8 @@ class PortableStore:
         self.open_count = open_count
         self.driver = driver  # for backup and restore
         self._reserved: str | None = reserved
+        self._lock = threading.Lock()  # one connection, one caller at a time
+        self._holder: int | None = None  # the thread inside use()
 
     def __enter__(self) -> PortableStore:
         return self
@@ -358,8 +377,72 @@ class PortableStore:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
+    @contextmanager
+    def _turn(self) -> Generator[None]:
+        """The connection for one caller; a call from inside its own use() block has it."""
+        if self._holder == threading.get_ident():
+            yield
+            return
+        with self._lock:
+            yield
+
+    def _require(self, collection_id: str) -> None:
+        query = "SELECT 1 FROM pdm_store_collections WHERE id = ?"
+        if self.driver._conn().execute(query, (collection_id,)).fetchone() is None:
+            raise UnknownCollectionError()
+
+    def collections(self) -> list[StoreCollection]:
+        with self._turn(), self.driver.transaction():
+            rows = self.driver._conn().execute(
+                "SELECT id, name, created_at FROM pdm_store_collections ORDER BY created_at, rowid"
+            )
+            return [_stored_collection(row) for row in rows.fetchall()]
+
+    def create_collection(self, name: str) -> StoreCollection:
+        name = _collection_name(name)
+        with self._turn(), self.driver.transaction():
+            row = _insert_collection(self.driver, name)
+        return _stored_collection(row)
+
+    @contextmanager
+    def use(self, collection_id: str) -> Generator[Memory]:
+        """
+        One collection's memory, for one all-or-nothing block.
+
+        Leaving the block without an error means saved. Blocks take turns and do not nest.
+        """
+        if self._holder == threading.get_ident():
+            raise RuntimeError("this thread is already inside a use() block of this store")
+        with self._lock:
+            self._holder = threading.get_ident()
+            try:
+                with self.driver.transaction():
+                    self._require(collection_id)
+                    yield Memory(storage=self.driver, user=collection_id)
+            finally:
+                self._holder = None
+
+    def find_save(self, collection_id: str, *, idempotency_key: str, text: str) -> str | None:
+        """The id of a save whose outcome was uncertain, or None if it is not here."""
+        with self._turn(), self.driver.transaction():
+            self._require(collection_id)
+            key = idempotency_key.strip()
+            found = self.driver.find_by_idempotency_key(key, user=collection_id) if key else None
+            if found is None:
+                # A save that repeats a text returns the first memory's id and keeps no key.
+                found = self.driver.find_by_hash(
+                    hash_fact_text(text.strip()[:500]), user=collection_id
+                )
+            return found.id if found else None
+
     def close(self) -> None:
         """Release the store. A second call does nothing."""
+        if self._holder == threading.get_ident():
+            raise RuntimeError("close() cannot be called inside a use() block")
+        with self._lock:
+            self._close()
+
+    def _close(self) -> None:
         if self._reserved is None:
             return
         try:
