@@ -982,6 +982,8 @@ def test_one_database_under_two_names_is_opened_once(tmp_path, store_folder):
     shutil.copyfile(store_folder / "store.json", other / "store.json")
     os.link(store_folder / "memory.pdmstore", other / "memory.pdmstore")
     with open_store(store_folder, KEY):
-        with pytest.raises(StoreInUseError):
-            open_store(other, KEY)
+        # A wrong key shows whether the file was read: it must be refused unread.
+        for key in (KEY, new_memory_key()):
+            with pytest.raises(StoreInUseError):
+                open_store(other, key)
         assert open_elsewhere(store_folder) == "store_in_use"
