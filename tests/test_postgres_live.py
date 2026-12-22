@@ -228,3 +228,28 @@ class TestCarriedOnPostgres:
                 user=user, compressed_fact=f"p{p}", intent_tags=["a", "b", "c"], p_magnitude=p,
             ))
         assert driver.count_below_carried(user, 30.0) == 1
+
+
+class TestSnapshotOnPostgres:
+    def test_a_snapshot_does_not_see_a_later_save(self, driver, user):
+        from pdm_memory.storage.eventful_postgres import EventfulPostgresDriver
+
+        writer = EventfulPostgresDriver(dsn=DSN)
+        tags = ["a", "b", "c"]
+        driver.save(SignatureRecord(user=user, compressed_fact="one", intent_tags=tags))
+        with driver.read_snapshot() as snapshot:
+            writer.save(SignatureRecord(user=user, compressed_fact="two", intent_tags=tags))
+            rows = [row["compressed_fact"] for row in snapshot.rows("pdm_signatures", user)]
+        assert rows == ["one"]
+        assert driver.count(user) == 2
+        writer.close()
+
+    def test_rows_streams_more_than_one_fetch(self, driver, user):
+        driver.save_batch([
+            SignatureRecord(user=user, compressed_fact=f"fact {n}", intent_tags=["a"])
+            for n in range(5000)
+        ])
+        with driver.read_snapshot() as snapshot:
+            assert sum(1 for _ in snapshot.rows("pdm_signatures", user)) == 5000
+            assert list(snapshot.rows("pdm_relationships", user)) == []
+        assert driver.count(user) == 5000
