@@ -14,7 +14,9 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -24,6 +26,7 @@ from typing import Any
 from pdm_memory.core.signature import LinkRow, SignatureRecord
 from pdm_memory.io._new_file import move_into_place, temporary_name
 from pdm_memory.io.backup import (
+    AlreadyRestoredError,
     BackupCollection,
     BackupHeader,
     BackupLimits,
@@ -70,6 +73,7 @@ StoreFactory = Callable[[str], EventfulSQLiteDriver]
 _BATCH = 500
 _SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
 _LABEL_TABLE = "pdm_restores"
+_ABANDONED_SECONDS = 24 * 60 * 60
 
 
 def _insert(table: str, columns: str) -> str:
@@ -403,11 +407,13 @@ class PreparedRestore:
     def __init__(
         self,
         destination: Path,
+        backup_id: str,
         chosen: tuple[BackupCollection, ...],
         users: dict[str, str],
         store_factory: StoreFactory | None,
     ) -> None:
         self._destination = destination
+        self._backup_id = backup_id
         self._chosen = chosen
         self._users = users
         self._factory = store_factory
@@ -460,10 +466,24 @@ class PreparedRestore:
     # -- finishing ----------------------------------------------------------
 
     def _check_destination(self) -> None:
-        if os.path.lexists(self._destination):
-            raise DestinationError(
-                f"{self._destination} already exists. Nothing was overwritten."
-            )
+        """The destination is free, with nothing beside it that SQLite would apply to it."""
+        destination = self._destination
+        if not destination.parent.is_dir():
+            raise DestinationError(f"The folder {destination.parent} does not exist.")
+        if os.path.lexists(destination):
+            try:
+                existing = read_restore_info(destination, store_factory=self._factory)
+            except Exception:  # a store's own driver raises its own types
+                existing = None
+            if existing is not None and existing.backup_id == self._backup_id:
+                raise AlreadyRestoredError(existing)
+            raise DestinationError(f"{destination} already exists. Nothing was overwritten.")
+        for suffix in _SIDE_SUFFIXES:
+            if os.path.lexists(f"{destination}{suffix}"):
+                raise DestinationError(
+                    f"{destination}{suffix} is left from another database. "
+                    "Remove it or choose another name."
+                )
 
     def _write_label(self, result: RestoreResult) -> None:
         with self._driver.transaction():
@@ -553,6 +573,23 @@ def _delete_store(path: Path) -> None:
             logger.warning("[PDM-Restore] could not remove a temporary file: %s", type(error))
 
 
+def _remove_abandoned(destination: Path) -> None:
+    """Delete day-old temporary stores of ``destination``: they may hold readable text."""
+    pattern = re.compile(
+        rf"(\.{re.escape(destination.name)}\.restoring-[0-9a-f]{{8}})(-wal|-shm|-journal)?"
+    )
+    newest: dict[str, float] = {}
+    for entry in os.scandir(destination.parent):
+        if match := pattern.fullmatch(entry.name):
+            # A store being written may have an old main file and a fresh journal.
+            with contextlib.suppress(OSError):
+                changed = entry.stat(follow_symlinks=False).st_mtime
+                newest[match[1]] = max(changed, newest.get(match[1], changed))
+    for name, changed in newest.items():
+        if time.time() - changed > _ABANDONED_SECONDS:
+            _delete_store(destination.parent / name)
+
+
 def prepare_restore(
     path: str | Path,
     secret: str,
@@ -579,9 +616,12 @@ def prepare_restore(
         if user is not None and len(chosen) != 1:
             raise ValueError("a user can be named only when one collection is restored")
         users = {item.id: user if user is not None else item.id for item in chosen}
-        prepared = PreparedRestore(destination, chosen, users, store_factory)
+        prepared = PreparedRestore(
+            destination, reader.header.backup_id, chosen, users, store_factory
+        )
+        prepared._check_destination()
+        _remove_abandoned(destination)
         try:
-            prepared._check_destination()
             prepared._prepare(reader)
         except BaseException:
             prepared._remove()
