@@ -198,6 +198,17 @@ class BaseStorage(ABC):
         self, memory_id: str, user: str = "default"
     ) -> SignatureRecord | None:
         """The deleted revision ``memory_id`` supersedes, if each names the other."""
+        head = self._row(memory_id, user)
+        previous = head.metadata.get("supersedes") if head else None
+        if not isinstance(previous, str):
+            return None
+        record = self._row(previous, user)
+        if record is None or not record.is_deleted:
+            return None
+        return record if record.metadata.get("superseded_by") == memory_id else None
+
+    def _row(self, memory_id: str, user: str) -> SignatureRecord | None:
+        """The signature row, deleted or not. A store that keeps revisions defines it."""
         raise NotImplementedError(f"{type(self).__name__} keeps no revisions")
 
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:

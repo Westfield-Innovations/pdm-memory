@@ -198,19 +198,10 @@ class SQLiteDriver(BaseStorage):
             conn.rollback()
             conn.execute(f"PRAGMA query_only = {int(query_only)}")
 
-    def earlier_revision(
-        self, memory_id: str, user: str = "default"
-    ) -> SignatureRecord | None:
+    def _row(self, memory_id: str, user: str) -> SignatureRecord | None:
         query = "SELECT * FROM pdm_signatures WHERE id = ? AND user = ?"
         row = self._conn().execute(query, (memory_id, user)).fetchone()
-        previous = mapping_to_record(row).metadata.get("supersedes") if row else None
-        if not isinstance(previous, str):
-            return None
-        row = self._conn().execute(query + " AND is_deleted = 1", (previous, user)).fetchone()
-        if row is None:
-            return None
-        record = mapping_to_record(row)
-        return record if record.metadata.get("superseded_by") == memory_id else None
+        return mapping_to_record(row) if row else None
 
     def _commit_if_idle(self, conn: sqlite3.Connection) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:

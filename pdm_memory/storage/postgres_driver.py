@@ -162,19 +162,10 @@ class PostgresDriver(BaseStorage):
             self._local.txn_depth = 0
             conn.rollback()
 
-    def earlier_revision(
-        self, memory_id: str, user: str = "default"
-    ) -> SignatureRecord | None:
+    def _row(self, memory_id: str, user: str) -> SignatureRecord | None:
         query = 'SELECT * FROM pdm_signatures WHERE id = %s AND "user" = %s'
         row = self._conn().execute(query, (memory_id, user)).fetchone()
-        previous = mapping_to_record(row).metadata.get("supersedes") if row else None
-        if not isinstance(previous, str):
-            return None
-        row = self._conn().execute(query + " AND is_deleted = 1", (previous, user)).fetchone()
-        if row is None:
-            return None
-        record = mapping_to_record(row)
-        return record if record.metadata.get("superseded_by") == memory_id else None
+        return mapping_to_record(row) if row else None
 
     def _conn(self) -> Any:
         if not hasattr(self._local, "conn") or self._local.conn is None:
