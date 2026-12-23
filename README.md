@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/pdm-memory)](https://pypi.org/project/pdm-memory/)
 [![Python](https://img.shields.io/pypi/pyversions/pdm-memory)](https://pypi.org/project/pdm-memory/)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20ELv2-blue)](LICENSE)
-[![Documentation](https://img.shields.io/badge/Docs-azus.ai%2Fsupport-blue)](https://azus.ai/support)
+[![Documentation](https://img.shields.io/badge/Docs-pdm.azus.ai%2Fguides-blue)](https://pdm.azus.ai/guides)
 [![New to GitHub? Start Here](https://img.shields.io/badge/New_to_GitHub%3F-Start_Here-2ea44f)](docs/start-here.md)
 
 > ### New to GitHub? You're in the right place!
@@ -42,15 +42,15 @@ Your LLM forgets everything between conversations. The standard fix — stuff a 
 
 ![Recall with event times and deadlines](https://raw.githubusercontent.com/Westfield-Innovations/pdm-memory/main/docs/media/temporal.gif)
 
-📖 **Documentation:** [azus.ai/support](https://azus.ai/support)
+📖 **Documentation:** [pdm.azus.ai/guides](https://pdm.azus.ai/guides)
 
-**Benchmarks vs standard RAG:** PDM wins **7 of 8** metrics — **15×** fewer tokens, **35×** less storage. One loss published. [See full methodology →](https://azus.ai/pdm/benchmarks)
+**Benchmarks vs standard RAG:** PDM wins **7 of 8** metrics — **15×** fewer tokens, **35×** less storage. One loss published. [See full methodology →](https://pdm.azus.ai/#benchmarks)
 
 ---
 
 ## Table of Contents
 
-0. [Documentation](https://azus.ai/support)
+0. [Documentation](https://pdm.azus.ai/guides)
 1. [Privacy Mode](#-privacy-mode-local-sqlite) ([Back up and restore](#back-up-and-restore))
 2. [Ecosystem Mode](#-ecosystem-mode-azus-cloud)
 3. [LLM Adapters](#-llm-adapters)
