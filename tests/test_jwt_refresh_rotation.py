@@ -108,3 +108,24 @@ def test_a_local_memory_keeps_one_cloud_session_across_calls(monkeypatch, tmp_pa
 
     assert mem._get_cloud_driver(None, None)._auth.refresh() is True
     assert mem._get_cloud_driver(None, None)._auth.refresh() is True
+
+
+def test_explicit_credentials_are_used_after_a_session_is_kept(monkeypatch, tmp_path):
+    """The kept session belongs to the Memory's own credentials. A call that
+    names another account or server must not be sent through it."""
+    from pdm_memory import Memory
+
+    monkeypatch.chdir(tmp_path)
+    mem = Memory(
+        user="u",
+        token=_access_token(),
+        refresh_token="refresh-0",
+        cloud_url="https://api.example.test",
+    )
+    kept = mem._get_cloud_driver(None, None)
+
+    other = mem._get_cloud_driver("https://other.example.test", "other-token")
+
+    assert other is not kept
+    assert other._auth.token == "other-token"
+    assert mem._get_cloud_driver(None, None) is kept

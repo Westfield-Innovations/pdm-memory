@@ -2808,7 +2808,8 @@ class Memory:
         cloud_url: str | None,
         token: str | None,
     ) -> Any | None:
-        if self._cloud_driver:
+        own_credentials = cloud_url is None and token is None
+        if self._cloud_driver and own_credentials:
             return self._cloud_driver
         resolved_url = cloud_url or self._cloud_url
         resolved_token = token or self._token
@@ -2826,7 +2827,7 @@ class Memory:
             # Keep the session built from this Memory's own credentials. The
             # server rotates refresh tokens, so a fresh JWTAuth from the first
             # one fails as soon as any earlier call has refreshed.
-            if cloud_url is None and token is None:
+            if own_credentials:
                 self._cloud_driver = driver
             return driver
         return None
