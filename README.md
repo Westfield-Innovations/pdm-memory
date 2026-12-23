@@ -746,6 +746,34 @@ for the theme, lifecycle and integration responsibilities. The OpenClaw plugin
 also now defaults to blocking when its checker cannot complete; see its
 [configuration and migration notes](plugins/openclaw/README.md).
 
+#### Boundary card, release budgets and upgrade notes (0.3.x)
+
+`GuardedEffects(..., card=BoundaryCard.from_mapping(...))` enforces an owner-held
+boundary card at final dispatch: the destination, the fields, a release recheck
+and cumulative budgets that survive restarts. With a card:
+
+- Every parameter other than the control parameters `fields` and `records` is
+  content. The dotted path of each leaf (`{"customer": {"phone": 1}}` is
+  `customer.phone`, nested objects and lists included) must be on the card for
+  the operation and listed in `fields`; otherwise the release is refused before
+  delivery. Put any extra parameter a handler needs on the card.
+- A release's record budget counts `parameters["records"]` (default: the action
+  itself); an empty list is refused. A record counts once per window, so a caller
+  that repeats one reference is not caught by the record ceiling. Give the
+  opening a `records=` resolver when your code can name the records from its own
+  data: the budget then counts what it returns and the request cannot name others.
+  The request and byte ceilings hold either way.
+- `charge()` refuses an operation that is not on the card and a rule looser than
+  the card's. A refused read is recorded as `READ_DENIED`.
+- Replacing the card with different budget window lengths while spent budget is
+  still inside an open window is refused; it would count from zero.
+
+Upgrading: opening a ledger with a card or `charge()` adds budget tables
+(schema 3). That step is one-way, and pdm-memory 0.2.x then refuses the ledger
+("newer than this release knows"). A ledger that uses neither stays at the 0.2.x
+schema and remains readable by 0.2.x. Back up a ledger before its first use with
+a card, and do not roll back to 0.2.x afterwards. See [CHANGELOG.md](CHANGELOG.md).
+
 ### Consequence ledger preview
 
 `pdm_memory.consequence.ConsequenceLedger` keeps what AZUS expected before it
