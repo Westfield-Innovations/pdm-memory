@@ -374,6 +374,33 @@ class RecoveryContext:
     after_sequence: int
 
 
+# Request parameters the controller itself reads. Every other parameter is
+# content that would be delivered, and with a card it must be on the card.
+_CONTROL_PARAMETERS = ("fields", "records")
+
+
+def _content_paths(parameters: Mapping[str, Any]) -> list[str]:
+    """The dotted path of every leaf of the content parameters, so that
+    ``{"customer": {"phone": 1}}`` and ``{"customer.phone": 1}`` both name
+    ``customer.phone``. Lists add no segment; an empty container is a leaf."""
+    paths: set[str] = set()
+
+    def visit(value: Any, path: str) -> None:
+        if isinstance(value, dict) and value:
+            for key, child in value.items():
+                visit(child, f"{path}.{key}" if path else key)
+        elif isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value):
+            for item in value:
+                visit(item, path)
+        else:
+            paths.add(path)
+
+    for name, value in parameters.items():
+        if name not in _CONTROL_PARAMETERS:
+            visit(value, name)
+    return sorted(paths)
+
+
 def _name(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
         raise ValueError(f"{label} must be a nonempty string of at most 256 characters")
@@ -592,7 +619,13 @@ class GuardedEffects:
 
     With ``card=``, the controller also enforces a V3 boundary card at final
     dispatch: the request's declared ``parameters["fields"]`` must be on the
-    card for its operation and the target must be the card's destination;
+    card for its operation and the target must be the card's destination.
+    The declaration is not trusted alone: every other parameter is content,
+    and the dotted path of each of its leaves (nested objects and lists are
+    walked; ``{"customer": {"phone": 1}}`` is ``customer.phone``) must be on
+    the card and also declared. Only ``fields`` and ``records`` are control
+    parameters; anything else off the card is refused, so an application
+    that passes extra parameters lists them on its card;
     then the opening's ``recheck`` is asked; then the operation's budget is
     charged, keyed by the card's ``identity_admission`` owner and module, the
     operation and the destination. ``parameters["records"]`` names the
@@ -910,6 +943,14 @@ class GuardedEffects:
         extra = sorted(set(fields) - set(rule.fields))
         if extra:
             return "field_not_on_card", {"fields": extra}
+        # The declaration is a claim; what the request carries is what leaves.
+        carried = _content_paths(request.parameters)
+        off_card = sorted(set(carried) - set(rule.fields))
+        if off_card:
+            return "field_not_on_card", {"fields": off_card}
+        undeclared = sorted(set(carried) - set(fields))
+        if undeclared:
+            return "content_not_declared", {"fields": undeclared}
         return None
 
     def _append(self, kind: str, payload: dict[str, Any], action_id: str | None = None) -> int:

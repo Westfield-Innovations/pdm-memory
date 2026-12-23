@@ -243,6 +243,57 @@ def test_a_release_with_a_field_outside_the_card_is_refused_at_an_allowed_destin
         assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "REJECTED"]
 
 
+@pytest.mark.parametrize(
+    "extra, leaves",
+    [
+        ({"phone": "+1-555-0100"}, ["phone"]),
+        ({"body": "call me"}, ["body"]),
+        ({"customer": {"phone": "+1-555-0100"}}, ["customer.phone"]),
+        ({"customer.last_name": "Smith"}, ["customer.last_name"]),
+        ({"notes": [{"internal": "x"}, {"internal": "y"}]}, ["notes.internal"]),
+        ({"notes": []}, ["notes"]),
+        ({"customer": {"first_name": {"phone": "x"}}}, ["customer.first_name.phone"]),
+    ],
+)
+def test_content_outside_the_card_is_refused_even_when_not_declared(
+    tmp_path, extra, leaves
+):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice()
+        request.parameters.update(extra)
+        g.stage(request)
+        receipt = g.release("n1")
+        assert receipt.status == "REJECTED"
+        assert receipt.reason == "field_not_on_card"
+        assert receipt.evidence == {"fields": leaves}
+        assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "REJECTED"]
+    assert calls == []
+
+
+def test_content_on_the_card_must_also_be_declared(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice(fields=["customer.first_name"])
+        request.parameters["ticket"] = {"number": 7}
+        g.stage(request)
+        receipt = g.release("n1")
+        assert receipt.reason == "content_not_declared"
+        assert receipt.evidence == {"fields": ["ticket.number"]}
+    assert calls == []
+
+
+def test_declared_content_on_the_card_is_delivered_in_either_notation(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        nested = notice("n1", fields=["customer.first_name", "ticket.number"])
+        nested.parameters["customer"] = {"first_name": "Ann"}
+        nested.parameters["ticket.number"] = 7
+        g.stage(nested)
+        assert g.release("n1").status == "RETURNED"
+    assert calls[0]["customer"] == {"first_name": "Ann"}
+
+
 @pytest.mark.parametrize("fields", [None, "customer.first_name", [1]])
 def test_a_release_that_does_not_name_its_fields_is_refused(tmp_path, fields):
     calls = []
