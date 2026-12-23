@@ -282,7 +282,7 @@ except FilterRefused as err:
 
 Connect to the **AZUS Companion API** so memories sync across devices and the companion app.
 
-**Cloud endpoint:** default base URL is `https://api.azus.ai` (not the marketing site `https://azus.ai`). Staging: `https://staging.azus.ai`.
+**Cloud endpoint:** default base URL is `https://api.azus.ai` (not the marketing site `https://azus.ai`).
 
 CloudDriver expects a Companion build that exposes the PDM SDK routes (list, batch, by-hash / by-idempotency-key, soft-delete). Older deploys still support single-row `ingest` / get / patch / hard delete only.
 
