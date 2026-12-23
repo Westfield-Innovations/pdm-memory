@@ -2,7 +2,7 @@
 
 [![PDM Memory](https://img.shields.io/pypi/v/pdm-memory)](https://pypi.org/project/pdm-memory/)
 [![OpenClaw](https://img.shields.io/badge/OpenClaw-plugin-blue)](https://github.com/openclaw/openclaw)
-[![Documentation](https://img.shields.io/badge/Docs-azus.ai%2Fsupport-blue)](https://azus.ai/support)
+[![Documentation](https://img.shields.io/badge/Docs-pdm.azus.ai%2Fguides-blue)](https://pdm.azus.ai/guides)
 
 **PDM Guard** runs `verify()` at OpenClaw's `before_tool_call` hook, comparing a summary of a proposed action with owner-controlled, plain-English rules before that tool executes. Missing rules and failed checks block execution by default.
 
@@ -12,7 +12,7 @@
 - 🧾 **Compact receipts.** Gate decisions and matched tool completions produce local JSON log entries.
 - ⚡ **Five minutes.** Install plugin → add one rule → watch a violating action stop before it runs.
 
-📖 **GAA background:** [Guarded Agents — GAA & Torsion](https://azus.ai/support)
+📖 **GAA background:** [Guarded Agents — GAA & Torsion](https://pdm.azus.ai/docs/pdm-persistent-driven-memory#pdm-standalone-guard)
 
 **Existing live-host test baseline:** OpenClaw **2026.7.1-2** (see spike report for block/permit receipts). The hardening tests also invoke the registered hooks with a stub host entry helper; they do not replace testing a deployed host version.
 

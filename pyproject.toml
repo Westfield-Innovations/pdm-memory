@@ -77,9 +77,9 @@ pdm-cli = "pdm_memory.tools.cli:main"
 pdm-memory-connector = "pdm_memory.connector:main"
 
 [project.urls]
-Homepage = "https://azus.ai"
-Documentation = "https://azus.ai/support"
-"Bug Tracker" = "https://azus.ai/support?tab=bugs"
+Homepage = "https://pdm.azus.ai"
+Documentation = "https://pdm.azus.ai/guides"
+"Bug Tracker" = "https://azus.ai/support"
 Source = "https://github.com/westfield-innovations/pdm-memory"
 Repository = "https://github.com/westfield-innovations/pdm-memory"
 
