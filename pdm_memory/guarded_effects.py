@@ -114,6 +114,10 @@ class Opening:
     # Asked at final dispatch, after the card's own checks: the owner's current
     # generation, mode, recipient. Answers like ``check``; only SATISFIED releases.
     recheck: Callable[[EffectRequest], Any] | None = None
+    # With a card: the records this release carries, named by the owner's own
+    # code from its own data. When given, the budget counts what it returns
+    # and the request's ``parameters["records"]`` may not name anything else.
+    records: Callable[[EffectRequest], Any] | None = None
 
 
 class Protection(str, Enum):
@@ -469,11 +473,16 @@ def _openings_hash(
         )
     )
     rechecked = sorted([op, target] for (op, target), o in openings.items() if o.recheck)
+    resolved = sorted([op, target] for (op, target), o in openings.items() if o.records)
     if card is None and not rechecked:
         # Unchanged for controllers without the V3 contracts, so their
         # ledgers reopen without replace_config.
         return base
-    return _hash(json.dumps([base, card.fingerprint() if card else None, rechecked]))
+    parts = [base, card.fingerprint() if card else None, rechecked]
+    if resolved:
+        # Only when used, so 0.3.0 configurations keep their fingerprint.
+        parts.append(resolved)
+    return _hash(json.dumps(parts))
 
 
 _TERMINAL = {"REJECTED", "CANCELLED", "RETURNED", "OBSERVED"}
@@ -508,6 +517,8 @@ def _check_openings(openings: list[Opening]) -> dict[tuple[str, str], Opening]:
             raise TypeError("opening check must be callable")
         if opening.recheck is not None and not callable(opening.recheck):
             raise TypeError("opening recheck must be callable")
+        if opening.records is not None and not callable(opening.records):
+            raise TypeError("opening records must be callable")
         if opening.max_dispatches is not None and (
             type(opening.max_dispatches) is not int or opening.max_dispatches < 0
         ):
@@ -629,8 +640,15 @@ class GuardedEffects:
     then the opening's ``recheck`` is asked; then the operation's budget is
     charged, keyed by the card's ``identity_admission`` owner and module, the
     operation and the destination. ``parameters["records"]`` names the
-    records a release carries (by default the action itself). Each refusal is
-    recorded and nothing is delivered.
+    records a release carries (by default the action itself); an empty list
+    is refused, and the counted records are kept in the RELEASE_AUTHORIZED
+    event. A record counts once per window, by design, so a caller that
+    repeats one reference is not caught by the record ceiling: when the owner
+    can name a release's records from its own data, give the opening a
+    ``records`` resolver. It is then trusted configuration, the budget counts
+    what it returns, and a request that names other records is refused. The
+    request-count and byte ceilings hold either way. Each refusal is recorded
+    and nothing is delivered.
     """
 
     def __new__(cls, path: Any = None, *args: Any, **kwargs: Any) -> GuardedEffects:  # noqa: PYI034
@@ -688,6 +706,8 @@ class GuardedEffects:
                         raise CardInvalid(f"{operation} may only release to the card's destination")
                 elif operation not in self._card.changes:
                     raise CardInvalid(f"{operation} is not a release or change on the card")
+        if self._card is None and any(o.records for o in self._openings.values()):
+            raise ConfigurationError("a records resolver needs a boundary card to count against")
         self._records_releases = self._card is not None or any(
             o.recheck for o in self._openings.values()
         )
@@ -924,6 +944,40 @@ class GuardedEffects:
                 action_id,
             )
         return self._set(action_id, status, disposition, reason, evidence=evidence)
+
+    def _released_records(
+        self, opening: Opening, request: EffectRequest
+    ) -> list[str] | ConditionVerdict:
+        """The record references a release is charged for, or the refusal.
+
+        The owner's ``Opening.records`` names them when it exists; otherwise
+        the request does (by default the action itself). An empty list never
+        passes: it would be a release that costs nothing.
+        """
+        named = "records" in request.parameters
+        declared = request.parameters.get("records")
+        if named and (
+            type(declared) is not list or not all(type(r) is str and r for r in declared)
+        ):
+            return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_declared")
+        if opening.records is None:
+            released = declared if named else [request.action_id]
+        else:
+            try:
+                resolved = opening.records(request)
+            except Exception as exc:
+                return ConditionVerdict(
+                    CheckResult.UNKNOWN,
+                    f"records resolver raised {type(exc).__name__}: {str(exc)[:512]}",
+                )
+            if type(resolved) is not list or not all(type(r) is str and r for r in resolved):
+                return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_resolved")
+            if named and set(declared) != set(resolved):
+                return ConditionVerdict(CheckResult.CONTRADICTED, "records_mismatch")
+            released = resolved
+        if not released:
+            return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_declared")
+        return released
 
     def _card_failure(self, request: EffectRequest) -> tuple[str, Any] | None:
         """The card's own release check: exact target, declared fields."""
@@ -1355,13 +1409,20 @@ class GuardedEffects:
                     "owner opening dispatch limit reached",
                     evidence={"dispatch_count": count},
                 ), None
+            released: list[str] = []
             if self._card is not None:
-                released = request.parameters.get("records", [request.action_id])
-                if type(released) is not list or not all(type(r) is str and r for r in released):
+                released_or_refusal = self._released_records(opening, request)
+                if isinstance(released_or_refusal, ConditionVerdict):
                     return self._deny(
-                        action_id, "budget", "REJECTED", CheckResult.CONTRADICTED,
-                        "records_not_declared",
+                        action_id,
+                        "budget",
+                        "REJECTED"
+                        if released_or_refusal.status == CheckResult.CONTRADICTED
+                        else "HELD",
+                        released_or_refusal.status,
+                        released_or_refusal.reason,
                     ), None
+                released = released_or_refusal
                 admission = self._card.identity_admission
                 exceeded = self._charge(
                     BudgetKey(
@@ -1392,6 +1453,7 @@ class GuardedEffects:
                         "card_hash": self._card.fingerprint() if self._card else None,
                         "card_revision": self._card.revision if self._card else None,
                         "fields": request.parameters.get("fields") if self._card else None,
+                        "records": released if self._card else None,
                     },
                     action_id,
                 )

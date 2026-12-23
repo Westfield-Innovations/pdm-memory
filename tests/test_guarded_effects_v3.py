@@ -418,6 +418,132 @@ def test_a_record_already_released_in_the_window_is_counted_once(tmp_path):
     assert len(calls) == 3
 
 
+def test_a_release_cannot_avoid_the_record_budget_with_an_empty_list(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        for action_id in ("n1", "n2", "n3"):
+            g.stage(notice(action_id, records=[]))
+            receipt = g.release(action_id)
+            assert receipt.status == "REJECTED"
+            assert receipt.reason == "records_not_declared"
+            assert kinds(g, action_id)[-2:] == ["RELEASE_DENIED", "REJECTED"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("records", [None, "t:1", [1], [""]])
+def test_a_release_with_records_that_are_not_references_is_refused(tmp_path, records):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice()
+        request.parameters["records"] = records
+        g.stage(request)
+        assert g.release("n1").reason == "records_not_declared"
+    assert calls == []
+
+
+def shop_with_records(path, calls, resolver):
+    g = GuardedEffects(
+        path,
+        owner="shop",
+        program_version="worker-1",
+        policy_version="policy-1",
+        openings=[
+            Opening(
+                "send_notice",
+                DESTINATION,
+                lambda r: calls.append(r.parameters) or {"sent": True},
+                lambda r: True,
+                records=resolver,
+            )
+        ],
+        card=BoundaryCard.from_mapping(card_content()),
+    )
+    g.start_branch("b1")
+    return g
+
+
+def test_an_owner_resolver_names_the_records_whatever_the_request_says(tmp_path):
+    calls = []
+    owned = {"n1": ["t:1"], "n2": ["t:2"], "n3": ["t:3"]}
+    resolver = lambda r: owned[r.action_id]
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, resolver) as g:
+        # A request that says nothing about records, or empties them, is
+        # still charged for the owner's records.
+        g.stage(notice("n1"))
+        g.stage(notice("n2", records=["t:2"]))
+        g.stage(notice("n3"))
+        assert g.release("n1").status == "RETURNED"
+        assert g.release("n2").status == "RETURNED"
+        receipt = g.release("n3")
+        assert receipt.reason == "budget_exceeded"
+        assert receipt.evidence == {"window": "short", "measure": "records"}
+        recorded = [e for e in g.history("n1") if e["kind"] == "RELEASE_AUTHORIZED"]
+        assert recorded[0]["payload"]["records"] == ["t:1"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "declared, reason",
+    [([], "records_mismatch"), (["t:9"], "records_mismatch"), (["t:1", "t:9"], "records_mismatch")],
+)
+def test_records_the_request_names_must_match_the_owner_resolver(
+    tmp_path, declared, reason
+):
+    calls = []
+    with shop_with_records(
+        ledger_target(tmp_path, "g.db"), calls, lambda r: ["t:1"]
+    ) as g:
+        g.stage(notice(records=declared))
+        assert g.release("n1").reason == reason
+    assert calls == []
+
+
+@pytest.mark.parametrize("answer", [[], None, "t:1", [1]])
+def test_a_resolver_that_names_no_usable_records_refuses_the_release(tmp_path, answer):
+    calls = []
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, lambda r: answer) as g:
+        g.stage(notice())
+        assert g.release("n1").reason in ("records_not_resolved", "records_not_declared")
+        assert g.release("n1").status == "REJECTED"
+    assert calls == []
+
+
+def test_a_resolver_that_fails_holds_the_release_without_delivering(tmp_path):
+    calls = []
+
+    def failing(request):
+        raise RuntimeError("store down")
+
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, failing) as g:
+        g.stage(notice())
+        receipt = g.release("n1")
+        assert receipt.status == "HELD"
+        assert "RuntimeError" in receipt.reason
+    assert calls == []
+
+
+def test_a_records_resolver_needs_a_card(tmp_path):
+    with pytest.raises(ConfigurationError):
+        GuardedEffects(
+            ledger_target(tmp_path, "g.db"),
+            owner="o",
+            program_version="v",
+            policy_version="p",
+            openings=[
+                Opening("set", "pump", lambda r: {}, lambda r: True, records=lambda r: ["a"])
+            ],
+        )
+
+
+def test_the_records_the_budget_counted_are_kept_in_the_authorization(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        g.stage(notice("n1", records=["t:1", "t:2"]))
+        g.release("n1")
+        authorized = [e for e in g.history("n1") if e["kind"] == "RELEASE_AUTHORIZED"]
+        assert authorized[0]["payload"]["records"] == ["t:1", "t:2"]
+
+
 def test_a_refused_release_does_not_spend_the_budget(tmp_path):
     calls = []
     with shop(ledger_target(tmp_path, "g.db"), calls) as g:
@@ -537,7 +663,7 @@ def test_existing_public_calls_keep_their_signatures():
     }
     for name, names in expected.items():
         assert [p[0] for p in _parameters(getattr(GuardedEffects, name))] == names
-    # Opening stays positional in its old order; the hook is a new last field.
+    # Opening stays positional in its old order; new hooks are only appended.
     assert list(inspect.signature(Opening).parameters) == [
         "operation",
         "target",
@@ -546,6 +672,7 @@ def test_existing_public_calls_keep_their_signatures():
         "check",
         "max_dispatches",
         "recheck",
+        "records",
     ]
 
 

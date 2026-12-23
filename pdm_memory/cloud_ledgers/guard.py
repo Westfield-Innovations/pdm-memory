@@ -80,6 +80,10 @@ class CloudGuardedEffects(GuardedEffects):
             )
         if any(getattr(o, "recheck", None) is not None for o in openings):
             raise ConfigurationError("a cloud ledger cannot run a release recheck yet")
+        if any(getattr(o, "records", None) is not None for o in openings):
+            raise ConfigurationError(
+                "a cloud ledger cannot resolve release records yet"
+            )
         self._card = None
         self._records_releases = False
         self.owner = _name(owner, "owner")
