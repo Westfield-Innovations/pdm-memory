@@ -241,10 +241,20 @@ class Database:
                 "SELECT pg_advisory_xact_lock(%s)", (_lock_id(f"pdm:schema:{schema}"),)
             )
 
-    def migrate(self, kind: str, steps: Sequence[Callable[[Database], None]]) -> int:
+    def migrate(
+        self,
+        kind: str,
+        steps: Sequence[Callable[[Database], None]],
+        *,
+        upto: int | None = None,
+    ) -> int:
         """Bring *kind*'s tables to ``len(steps)``, running each missing step once, in order.
 
         A database a newer release already took further is refused, not misread.
+        With *upto*, steps past it run only when something later asks for the full
+        list, so a database nobody needs them for stays readable by older releases;
+        a database already taken past *upto* is accepted as it is. Returns the schema
+        version the database is at afterwards.
         """
         _ident(kind)
         self._begin_schema()
@@ -262,19 +272,22 @@ class Database:
                     f"this {kind} database is at schema {current}, newer than the {len(steps)}"
                     " this release knows; upgrade pdm-memory"
                 )
-            for step in steps[current:]:
+            target = len(steps) if upto is None else upto
+            if not 0 <= target <= len(steps):
+                raise ValueError("upto must be between 0 and the number of steps")
+            for step in steps[current:target]:
                 step(self)
-            if current < len(steps):
+            if current < target:
                 self.execute(
                     "INSERT INTO pdm_schema_versions VALUES (?, ?)"
                     " ON CONFLICT(kind) DO UPDATE SET version=excluded.version",
-                    (kind, len(steps)),
+                    (kind, target),
                 )
             self.commit()
         except BaseException:
             self.rollback()
             raise
-        return len(steps)
+        return max(current, target)
 
     def create_schema(
         self,

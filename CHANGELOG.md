@@ -1,0 +1,48 @@
+# Changelog
+
+## 0.3.1
+
+Fixes to the boundary card, release budgets and release recheck of
+`GuardedEffects` (added in 0.3.0). Public calls and signatures are
+unchanged; `Opening` gains a last optional field, `records`.
+
+### Stricter for card users
+
+These apply only to a controller built with `card=`. Without a card, behavior is
+as in 0.3.0.
+
+- A release is refused (`field_not_on_card`, or `content_not_declared` when the
+  path is on the card but not in `fields`) when its parameters carry content
+  beyond the card, even if `parameters["fields"]` does not declare it. Control
+  parameters are `fields` and `records`; every other parameter is content, and
+  the dotted path of each leaf must be on the card. Nested objects and lists are
+  walked. A request that passed extra parameters (for example an identifier the
+  handler needs) must now list them on its card.
+- An empty or malformed `parameters["records"]` is refused (`records_not_declared`).
+  `records` counted for a release are kept in its `RELEASE_AUTHORIZED` event.
+- `Opening(records=...)`, a resolver the owner supplies, names the records the
+  budget counts. A request that names other records is refused
+  (`records_mismatch`); a resolver that fails holds the release. Without a
+  resolver the caller still names its records, and a repeated reference counts
+  once per window by design; only the request and byte ceilings limit that.
+- `charge()` raises `ConfigurationError` for an operation that is not on the
+  card, and for a rule whose windows differ from the card's or whose ceilings are
+  higher. A rule with lower ceilings is accepted.
+- `charge()` records a refused read as a `READ_DENIED` event.
+- A recheck that answers UNKNOWN is recorded as `RELEASE_DENIED` (stage
+  `recheck`) and the action stays HELD, as the documentation said.
+- `replace_config=True` with a card whose budget window lengths differ is
+  refused while spent budget is still inside an open window; the budget would
+  otherwise restart from zero.
+
+### Upgrading from 0.2.x
+
+Opening a ledger with a card, or calling `charge()`, adds the budget tables
+(schema step 3). The step cannot be undone: pdm-memory 0.2.x refuses such a
+ledger with "this ge database is at schema 3, newer than the 2 this release
+knows". 0.3.0 added the step on every open, so
+a ledger opened with 0.3.0 is already at schema 3 even without a card. From 0.3.1
+a ledger that uses neither a card nor `charge()` stays at schema 2 and can still
+be opened by 0.2.x. Back up a ledger before its first use with a card. A recheck
+or a card also changes the openings fingerprint, which 0.2.x refuses without
+`replace_config=True`.

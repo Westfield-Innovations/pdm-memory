@@ -18,9 +18,11 @@ retention; they are never silently decayed like ordinary memories.
 Fast Restore V3 contracts (all optional; a controller without them behaves as
 before): a ``BoundaryCard`` the owner fixes at construction, cumulative
 read/release budgets kept in this database, and a release recheck at final
-dispatch. With a card, every release-time refusal is recorded as
-``RELEASE_DENIED`` and every admitted one as ``RELEASE_AUTHORIZED``, apart
-from the dispatch outcome that follows it.
+dispatch. With a card (or a recheck), a release refused at the card, the
+recheck or the budget is recorded as ``RELEASE_DENIED`` and every admitted one
+as ``RELEASE_AUTHORIZED``, apart from the dispatch outcome that follows it. A
+recheck that answers UNKNOWN is such a denial too; the action stays HELD. A
+read refused by ``charge()`` is recorded as ``READ_DENIED``.
 """
 
 from __future__ import annotations
@@ -114,6 +116,10 @@ class Opening:
     # Asked at final dispatch, after the card's own checks: the owner's current
     # generation, mode, recipient. Answers like ``check``; only SATISFIED releases.
     recheck: Callable[[EffectRequest], Any] | None = None
+    # With a card: the records this release carries, named by the owner's own
+    # code from its own data. When given, the budget counts what it returns
+    # and the request's ``parameters["records"]`` may not name anything else.
+    records: Callable[[EffectRequest], Any] | None = None
 
 
 class Protection(str, Enum):
@@ -374,6 +380,33 @@ class RecoveryContext:
     after_sequence: int
 
 
+# Request parameters the controller itself reads. Every other parameter is
+# content that would be delivered, and with a card it must be on the card.
+_CONTROL_PARAMETERS = ("fields", "records")
+
+
+def _content_paths(parameters: Mapping[str, Any]) -> list[str]:
+    """The dotted path of every leaf of the content parameters, so that
+    ``{"customer": {"phone": 1}}`` and ``{"customer.phone": 1}`` both name
+    ``customer.phone``. Lists add no segment; an empty container is a leaf."""
+    paths: set[str] = set()
+
+    def visit(value: Any, path: str) -> None:
+        if isinstance(value, dict) and value:
+            for key, child in value.items():
+                visit(child, f"{path}.{key}" if path else key)
+        elif isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value):
+            for item in value:
+                visit(item, path)
+        else:
+            paths.add(path)
+
+    for name, value in parameters.items():
+        if name not in _CONTROL_PARAMETERS:
+            visit(value, name)
+    return sorted(paths)
+
+
 def _name(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
         raise ValueError(f"{label} must be a nonempty string of at most 256 characters")
@@ -442,11 +475,16 @@ def _openings_hash(
         )
     )
     rechecked = sorted([op, target] for (op, target), o in openings.items() if o.recheck)
+    resolved = sorted([op, target] for (op, target), o in openings.items() if o.records)
     if card is None and not rechecked:
         # Unchanged for controllers without the V3 contracts, so their
         # ledgers reopen without replace_config.
         return base
-    return _hash(json.dumps([base, card.fingerprint() if card else None, rechecked]))
+    parts = [base, card.fingerprint() if card else None, rechecked]
+    if resolved:
+        # Only when used, so 0.3.0 configurations keep their fingerprint.
+        parts.append(resolved)
+    return _hash(json.dumps(parts))
 
 
 _TERMINAL = {"REJECTED", "CANCELLED", "RETURNED", "OBSERVED"}
@@ -481,6 +519,8 @@ def _check_openings(openings: list[Opening]) -> dict[tuple[str, str], Opening]:
             raise TypeError("opening check must be callable")
         if opening.recheck is not None and not callable(opening.recheck):
             raise TypeError("opening recheck must be callable")
+        if opening.records is not None and not callable(opening.records):
+            raise TypeError("opening records must be callable")
         if opening.max_dispatches is not None and (
             type(opening.max_dispatches) is not int or opening.max_dispatches < 0
         ):
@@ -566,6 +606,10 @@ def _ge_budgets(db: Database) -> None:
 
 # Append a step to change the schema; never edit a step that has shipped.
 _GE_MIGRATIONS = (_ge_tables, _ge_openings_hash, _ge_budgets)
+# The schema 0.2.x releases know. The budget tables are added only once a card
+# or ``charge()`` needs them, so a ledger that never uses budgets stays
+# openable by 0.2.x; the step cannot be undone.
+_GE_BASE_STEPS = 2
 
 
 class GuardedEffects:
@@ -592,12 +636,25 @@ class GuardedEffects:
 
     With ``card=``, the controller also enforces a V3 boundary card at final
     dispatch: the request's declared ``parameters["fields"]`` must be on the
-    card for its operation and the target must be the card's destination;
+    card for its operation and the target must be the card's destination.
+    The declaration is not trusted alone: every other parameter is content,
+    and the dotted path of each of its leaves (nested objects and lists are
+    walked; ``{"customer": {"phone": 1}}`` is ``customer.phone``) must be on
+    the card and also declared. Only ``fields`` and ``records`` are control
+    parameters; anything else off the card is refused, so an application
+    that passes extra parameters lists them on its card;
     then the opening's ``recheck`` is asked; then the operation's budget is
     charged, keyed by the card's ``identity_admission`` owner and module, the
     operation and the destination. ``parameters["records"]`` names the
-    records a release carries (by default the action itself). Each refusal is
-    recorded and nothing is delivered.
+    records a release carries (by default the action itself); an empty list
+    is refused, and the counted records are kept in the RELEASE_AUTHORIZED
+    event. A record counts once per window, by design, so a caller that
+    repeats one reference is not caught by the record ceiling: when the owner
+    can name a release's records from its own data, give the opening a
+    ``records`` resolver. It is then trusted configuration, the budget counts
+    what it returns, and a request that names other records is refused. The
+    request-count and byte ceilings hold either way. Each refusal is recorded
+    and nothing is delivered.
     """
 
     def __new__(cls, path: Any = None, *args: Any, **kwargs: Any) -> GuardedEffects:  # noqa: PYI034
@@ -655,15 +712,20 @@ class GuardedEffects:
                         raise CardInvalid(f"{operation} may only release to the card's destination")
                 elif operation not in self._card.changes:
                     raise CardInvalid(f"{operation} is not a release or change on the card")
+        if self._card is None and any(o.records for o in self._openings.values()):
+            raise ConfigurationError("a records resolver needs a boundary card to count against")
         self._records_releases = self._card is not None or any(
             o.recheck for o in self._openings.values()
         )
         self._openings_hash = _openings_hash(self._openings, self._card)
         self._lock = threading.RLock()
         self._in_flight: set[str] = set()
+        self._budgets_ready = self._card is not None
         self._conn = Database(path, lock_key="pdm:ge")
         try:
-            self._conn.migrate("ge", _GE_MIGRATIONS)
+            self._conn.migrate(
+                "ge", _GE_MIGRATIONS, upto=len(_GE_MIGRATIONS) if self._card else _GE_BASE_STEPS
+            )
         except BaseException:
             self._conn.close()
             raise
@@ -687,6 +749,8 @@ class GuardedEffects:
                         ),
                     )
                 elif replace_config:
+                    if self._card is not None:
+                        self._assert_budgets_kept()
                     self._config_epoch = current["epoch"] + 1
                     self._conn.execute(
                         "UPDATE ge_config SET program_version=?,policy_version=?,openings_hash=?,epoch=? WHERE owner=?",
@@ -789,11 +853,73 @@ class GuardedEffects:
             raise TypeError("records must be a list of nonempty record references")
         if type(nbytes) is not int or nbytes < 0:
             raise ValueError("nbytes must be a nonnegative integer")
+        self._within_card(key, rule)
+        with self._lock:
+            if self._card is None and not self._budgets_ready:
+                self._conn.migrate("ge", _GE_MIGRATIONS)
+            self._budgets_ready = True
         with self._transaction():
             self._assert_current_config()
             failure = self._charge(key, rule, records, nbytes, _now() if now is None else now)
+            if failure is not None:
+                self._append(
+                    "READ_DENIED",
+                    {
+                        "operation": key.operation,
+                        "destination": key.destination,
+                        "window": failure[0],
+                        "measure": failure[1],
+                        "records": len(records),
+                        "bytes": nbytes,
+                        "card_revision": self._card.revision if self._card else None,
+                    },
+                )
         if failure is not None:
             raise BudgetExceeded(*failure)
+
+    def _within_card(self, key: BudgetKey, rule: BudgetRule) -> None:
+        """With a card in force, a charge is for an operation on it and under a
+        rule no looser than its own: same windows, no higher ceiling."""
+        if self._card is None:
+            return
+        allowed = self._card.budgets.get(key.operation)
+        if allowed is None:
+            raise ConfigurationError(f"{key.operation} is not on the card")
+        looser = [
+            name
+            for name in _BUDGET_FIELDS
+            if getattr(rule, name) != getattr(allowed, name)
+            and (name.endswith("_seconds") or getattr(rule, name) > getattr(allowed, name))
+        ]
+        if looser:
+            raise ConfigurationError(
+                f"the budget rule of {key.operation} is looser than the card's: {', '.join(looser)}"
+            )
+
+    def _assert_budgets_kept(self) -> None:
+        """A card whose window lengths differ would count from zero, so it may
+        not replace one while spent budget is still inside an open window."""
+        assert self._card is not None
+        admission = self._card.identity_admission
+        now = _now()
+        for row in self._conn.execute(
+            "SELECT operation, window_seconds, window_start, records, bytes, requests"
+            " FROM ge_budgets WHERE owner=? AND principal=? AND module=?",
+            (self.owner, admission["owner"], admission["module"]),
+        ).fetchall():
+            allowed = self._card.budgets.get(row["operation"])
+            spent = row["records"] or row["bytes"] or row["requests"]
+            if (
+                allowed is not None
+                and spent
+                and row["window_seconds"] not in (allowed.short_seconds, allowed.long_seconds)
+                and row["window_start"] + row["window_seconds"] > now
+            ):
+                raise ConfigurationError(
+                    f"the new card would reset the spent budget of {row['operation']}: its window"
+                    f" lengths change while a {row['window_seconds']} s window is still open;"
+                    " keep the lengths or wait until that window has closed"
+                )
 
     def _charge(
         self, key: BudgetKey, rule: BudgetRule, records: list[str], nbytes: int, now: float
@@ -880,7 +1006,7 @@ class GuardedEffects:
     ) -> ActionReceipt:
         """Settle a release that will not dispatch. A refusal is recorded as a
         denial of its own, apart from the action's status."""
-        if self._records_releases and status == "REJECTED":
+        if self._records_releases and (status == "REJECTED" or stage in ("recheck", "budget")):
             self._append(
                 "RELEASE_DENIED",
                 {
@@ -891,6 +1017,40 @@ class GuardedEffects:
                 action_id,
             )
         return self._set(action_id, status, disposition, reason, evidence=evidence)
+
+    def _released_records(
+        self, opening: Opening, request: EffectRequest
+    ) -> list[str] | ConditionVerdict:
+        """The record references a release is charged for, or the refusal.
+
+        The owner's ``Opening.records`` names them when it exists; otherwise
+        the request does (by default the action itself). An empty list never
+        passes: it would be a release that costs nothing.
+        """
+        named = "records" in request.parameters
+        declared = request.parameters.get("records")
+        if named and (
+            type(declared) is not list or not all(type(r) is str and r for r in declared)
+        ):
+            return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_declared")
+        if opening.records is None:
+            released = declared if named else [request.action_id]
+        else:
+            try:
+                resolved = opening.records(request)
+            except Exception as exc:
+                return ConditionVerdict(
+                    CheckResult.UNKNOWN,
+                    f"records resolver raised {type(exc).__name__}: {str(exc)[:512]}",
+                )
+            if type(resolved) is not list or not all(type(r) is str and r for r in resolved):
+                return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_resolved")
+            if named and set(declared) != set(resolved):
+                return ConditionVerdict(CheckResult.CONTRADICTED, "records_mismatch")
+            released = resolved
+        if not released:
+            return ConditionVerdict(CheckResult.CONTRADICTED, "records_not_declared")
+        return released
 
     def _card_failure(self, request: EffectRequest) -> tuple[str, Any] | None:
         """The card's own release check: exact target, declared fields."""
@@ -910,6 +1070,14 @@ class GuardedEffects:
         extra = sorted(set(fields) - set(rule.fields))
         if extra:
             return "field_not_on_card", {"fields": extra}
+        # The declaration is a claim; what the request carries is what leaves.
+        carried = _content_paths(request.parameters)
+        off_card = sorted(set(carried) - set(rule.fields))
+        if off_card:
+            return "field_not_on_card", {"fields": off_card}
+        undeclared = sorted(set(carried) - set(fields))
+        if undeclared:
+            return "content_not_declared", {"fields": undeclared}
         return None
 
     def _append(self, kind: str, payload: dict[str, Any], action_id: str | None = None) -> int:
@@ -1314,13 +1482,20 @@ class GuardedEffects:
                     "owner opening dispatch limit reached",
                     evidence={"dispatch_count": count},
                 ), None
+            released: list[str] = []
             if self._card is not None:
-                released = request.parameters.get("records", [request.action_id])
-                if type(released) is not list or not all(type(r) is str and r for r in released):
+                released_or_refusal = self._released_records(opening, request)
+                if isinstance(released_or_refusal, ConditionVerdict):
                     return self._deny(
-                        action_id, "budget", "REJECTED", CheckResult.CONTRADICTED,
-                        "records_not_declared",
+                        action_id,
+                        "budget",
+                        "REJECTED"
+                        if released_or_refusal.status == CheckResult.CONTRADICTED
+                        else "HELD",
+                        released_or_refusal.status,
+                        released_or_refusal.reason,
                     ), None
+                released = released_or_refusal
                 admission = self._card.identity_admission
                 exceeded = self._charge(
                     BudgetKey(
@@ -1351,6 +1526,7 @@ class GuardedEffects:
                         "card_hash": self._card.fingerprint() if self._card else None,
                         "card_revision": self._card.revision if self._card else None,
                         "fields": request.parameters.get("fields") if self._card else None,
+                        "records": released if self._card else None,
                     },
                     action_id,
                 )

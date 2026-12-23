@@ -382,6 +382,18 @@ def test_a_cloud_ledger_refuses_a_card_it_cannot_enforce(tmp_path):
                 )
             ],
         )
+    with pytest.raises(ConfigurationError, match="records"):
+        GuardedEffects(
+            in_process(tmp_path / "j.db"),
+            owner="o",
+            program_version="v",
+            policy_version="p",
+            openings=[
+                Opening(
+                    "set", "pump", lambda r: {}, lambda r: True, records=lambda r: ["a"]
+                )
+            ],
+        )
     with (
         guard(in_process(tmp_path / "i.db")) as g,
         pytest.raises(ConfigurationError, match="budget"),

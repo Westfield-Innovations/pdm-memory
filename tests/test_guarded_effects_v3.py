@@ -243,6 +243,57 @@ def test_a_release_with_a_field_outside_the_card_is_refused_at_an_allowed_destin
         assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "REJECTED"]
 
 
+@pytest.mark.parametrize(
+    "extra, leaves",
+    [
+        ({"phone": "+1-555-0100"}, ["phone"]),
+        ({"body": "call me"}, ["body"]),
+        ({"customer": {"phone": "+1-555-0100"}}, ["customer.phone"]),
+        ({"customer.last_name": "Smith"}, ["customer.last_name"]),
+        ({"notes": [{"internal": "x"}, {"internal": "y"}]}, ["notes.internal"]),
+        ({"notes": []}, ["notes"]),
+        ({"customer": {"first_name": {"phone": "x"}}}, ["customer.first_name.phone"]),
+    ],
+)
+def test_content_outside_the_card_is_refused_even_when_not_declared(
+    tmp_path, extra, leaves
+):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice()
+        request.parameters.update(extra)
+        g.stage(request)
+        receipt = g.release("n1")
+        assert receipt.status == "REJECTED"
+        assert receipt.reason == "field_not_on_card"
+        assert receipt.evidence == {"fields": leaves}
+        assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "REJECTED"]
+    assert calls == []
+
+
+def test_content_on_the_card_must_also_be_declared(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice(fields=["customer.first_name"])
+        request.parameters["ticket"] = {"number": 7}
+        g.stage(request)
+        receipt = g.release("n1")
+        assert receipt.reason == "content_not_declared"
+        assert receipt.evidence == {"fields": ["ticket.number"]}
+    assert calls == []
+
+
+def test_declared_content_on_the_card_is_delivered_in_either_notation(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        nested = notice("n1", fields=["customer.first_name", "ticket.number"])
+        nested.parameters["customer"] = {"first_name": "Ann"}
+        nested.parameters["ticket.number"] = 7
+        g.stage(nested)
+        assert g.release("n1").status == "RETURNED"
+    assert calls[0]["customer"] == {"first_name": "Ann"}
+
+
 @pytest.mark.parametrize("fields", [None, "customer.first_name", [1]])
 def test_a_release_that_does_not_name_its_fields_is_refused(tmp_path, fields):
     calls = []
@@ -367,6 +418,132 @@ def test_a_record_already_released_in_the_window_is_counted_once(tmp_path):
     assert len(calls) == 3
 
 
+def test_a_release_cannot_avoid_the_record_budget_with_an_empty_list(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        for action_id in ("n1", "n2", "n3"):
+            g.stage(notice(action_id, records=[]))
+            receipt = g.release(action_id)
+            assert receipt.status == "REJECTED"
+            assert receipt.reason == "records_not_declared"
+            assert kinds(g, action_id)[-2:] == ["RELEASE_DENIED", "REJECTED"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("records", [None, "t:1", [1], [""]])
+def test_a_release_with_records_that_are_not_references_is_refused(tmp_path, records):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        request = notice()
+        request.parameters["records"] = records
+        g.stage(request)
+        assert g.release("n1").reason == "records_not_declared"
+    assert calls == []
+
+
+def shop_with_records(path, calls, resolver):
+    g = GuardedEffects(
+        path,
+        owner="shop",
+        program_version="worker-1",
+        policy_version="policy-1",
+        openings=[
+            Opening(
+                "send_notice",
+                DESTINATION,
+                lambda r: calls.append(r.parameters) or {"sent": True},
+                lambda r: True,
+                records=resolver,
+            )
+        ],
+        card=BoundaryCard.from_mapping(card_content()),
+    )
+    g.start_branch("b1")
+    return g
+
+
+def test_an_owner_resolver_names_the_records_whatever_the_request_says(tmp_path):
+    calls = []
+    owned = {"n1": ["t:1"], "n2": ["t:2"], "n3": ["t:3"]}
+    resolver = lambda r: owned[r.action_id]
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, resolver) as g:
+        # A request that says nothing about records, or empties them, is
+        # still charged for the owner's records.
+        g.stage(notice("n1"))
+        g.stage(notice("n2", records=["t:2"]))
+        g.stage(notice("n3"))
+        assert g.release("n1").status == "RETURNED"
+        assert g.release("n2").status == "RETURNED"
+        receipt = g.release("n3")
+        assert receipt.reason == "budget_exceeded"
+        assert receipt.evidence == {"window": "short", "measure": "records"}
+        recorded = [e for e in g.history("n1") if e["kind"] == "RELEASE_AUTHORIZED"]
+        assert recorded[0]["payload"]["records"] == ["t:1"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "declared, reason",
+    [([], "records_mismatch"), (["t:9"], "records_mismatch"), (["t:1", "t:9"], "records_mismatch")],
+)
+def test_records_the_request_names_must_match_the_owner_resolver(
+    tmp_path, declared, reason
+):
+    calls = []
+    with shop_with_records(
+        ledger_target(tmp_path, "g.db"), calls, lambda r: ["t:1"]
+    ) as g:
+        g.stage(notice(records=declared))
+        assert g.release("n1").reason == reason
+    assert calls == []
+
+
+@pytest.mark.parametrize("answer", [[], None, "t:1", [1]])
+def test_a_resolver_that_names_no_usable_records_refuses_the_release(tmp_path, answer):
+    calls = []
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, lambda r: answer) as g:
+        g.stage(notice())
+        assert g.release("n1").reason in ("records_not_resolved", "records_not_declared")
+        assert g.release("n1").status == "REJECTED"
+    assert calls == []
+
+
+def test_a_resolver_that_fails_holds_the_release_without_delivering(tmp_path):
+    calls = []
+
+    def failing(request):
+        raise RuntimeError("store down")
+
+    with shop_with_records(ledger_target(tmp_path, "g.db"), calls, failing) as g:
+        g.stage(notice())
+        receipt = g.release("n1")
+        assert receipt.status == "HELD"
+        assert "RuntimeError" in receipt.reason
+    assert calls == []
+
+
+def test_a_records_resolver_needs_a_card(tmp_path):
+    with pytest.raises(ConfigurationError):
+        GuardedEffects(
+            ledger_target(tmp_path, "g.db"),
+            owner="o",
+            program_version="v",
+            policy_version="p",
+            openings=[
+                Opening("set", "pump", lambda r: {}, lambda r: True, records=lambda r: ["a"])
+            ],
+        )
+
+
+def test_the_records_the_budget_counted_are_kept_in_the_authorization(tmp_path):
+    calls = []
+    with shop(ledger_target(tmp_path, "g.db"), calls) as g:
+        g.stage(notice("n1", records=["t:1", "t:2"]))
+        g.release("n1")
+        authorized = [e for e in g.history("n1") if e["kind"] == "RELEASE_AUTHORIZED"]
+        assert authorized[0]["payload"]["records"] == ["t:1", "t:2"]
+
+
 def test_a_refused_release_does_not_spend_the_budget(tmp_path):
     calls = []
     with shop(ledger_target(tmp_path, "g.db"), calls) as g:
@@ -421,7 +598,9 @@ def test_the_short_window_resets_but_the_long_window_holds(tmp_path):
     limit = BudgetRule.from_mapping(
         rule(short_seconds=60, short_records=2, long_seconds=86400, long_records=3)
     )
-    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+    content = card_content()
+    content["budgets"]["read_ticket"] = limit.to_mapping()
+    with shop(ledger_target(tmp_path, "g.db"), [], content=content) as g:
         g.charge(key, limit, records=["a", "b"], nbytes=1, now=0)
         with pytest.raises(BudgetExceeded):
             g.charge(key, limit, records=["c"], nbytes=1, now=30)
@@ -440,6 +619,123 @@ def test_a_release_budget_uses_the_card_identity_as_its_key(tmp_path):
             " WHERE owner='shop' ORDER BY window_seconds"
         ).fetchone()
         assert tuple(row) == ("the hand", "keeper", "send_notice", DESTINATION, 1)
+
+
+# --- the card holds the owner-side budgets too ------------------------------
+
+
+def test_charge_refuses_a_rule_looser_than_the_card_and_an_operation_off_it(tmp_path):
+    key = BudgetKey("the hand", "keeper", "read_ticket", "worker")
+    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+        for looser in (
+            rule(short_records=51),
+            rule(long_records=51),
+            rule(max_bytes=1_000_001),
+            rule(max_requests=101),
+            rule(short_seconds=60),
+            rule(long_seconds=172800),
+        ):
+            with pytest.raises(ConfigurationError, match="looser"):
+                g.charge(
+                    key,
+                    BudgetRule.from_mapping(looser),
+                    records=["t:1"],
+                    nbytes=1,
+                    now=0,
+                )
+        with pytest.raises(ConfigurationError, match="not on the card"):
+            g.charge(
+                BudgetKey("the hand", "keeper", "dump_everything", "worker"),
+                BudgetRule.from_mapping(rule()),
+                records=["t:1"],
+                nbytes=1,
+                now=0,
+            )
+        # The card's own rule, or a tighter one, is accepted.
+        g.charge(key, g.card.budgets["read_ticket"], records=["t:1"], nbytes=1, now=0)
+        g.charge(
+            key,
+            BudgetRule.from_mapping(rule(short_records=5)),
+            records=["t:2"],
+            nbytes=1,
+            now=0,
+        )
+
+
+def test_a_refused_read_is_kept_in_history(tmp_path):
+    key = BudgetKey("the hand", "keeper", "read_ticket", "worker")
+    tight = BudgetRule.from_mapping(rule(short_records=1))
+    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+        g.charge(key, tight, records=["t:1"], nbytes=1, now=0)
+        assert "READ_DENIED" not in [e["kind"] for e in g.history()]
+        with pytest.raises(BudgetExceeded):
+            g.charge(key, tight, records=["t:2", "t:3"], nbytes=7, now=1)
+        denied = g.history()[-1]
+        assert denied["kind"] == "READ_DENIED"
+        assert denied["action_id"] is None
+        assert {
+            name: denied["payload"][name]
+            for name in ("operation", "destination", "window", "measure", "records", "bytes")
+        } == {
+            "operation": "read_ticket",
+            "destination": "worker",
+            "window": "short",
+            "measure": "records",
+            "records": 2,
+            "bytes": 7,
+        }
+        assert g.verify_history()
+
+
+def test_an_unknown_recheck_is_recorded_as_a_denial_of_its_own(tmp_path):
+    calls = []
+    with shop(
+        ledger_target(tmp_path, "g.db"), calls, recheck=lambda r: None
+    ) as g:
+        g.stage(notice())
+        assert g.release("n1").status == "HELD"
+        assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "HELD"]
+        assert g.history("n1")[-2]["payload"]["stage"] == "recheck"
+    assert calls == []
+
+
+def window_card(short_seconds):
+    content = card_content()
+    content["revision"] = 4
+    content["budgets"]["send_notice"] = rule(
+        short_records=2, long_records=2, short_seconds=short_seconds
+    )
+    return content
+
+
+def test_a_new_card_revision_cannot_silently_reset_a_spent_budget(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    calls = []
+    with shop(path, calls) as g:
+        for action_id, ref in (("n1", "t:1"), ("n2", "t:2")):
+            g.stage(notice(action_id, records=[ref]))
+            assert g.release(action_id).status == "RETURNED"
+    with pytest.raises(ConfigurationError, match="reset the spent budget"):
+        shop(path, calls, content=window_card(7200), replace_config=True)
+    # The refused replacement left the old card in force and its budget spent.
+    with shop(path, calls) as g:
+        g.stage(notice("n3", records=["t:3"]))
+        assert g.release("n3").reason == "budget_exceeded"
+    # A new revision that keeps the window lengths keeps the spent budget.
+    with shop(path, calls, content=window_card(3600), replace_config=True) as g:
+        g.stage(notice("n4", records=["t:4"]))
+        assert g.release("n4").reason == "budget_exceeded"
+    assert len(calls) == 2
+
+
+def test_a_changed_window_is_accepted_once_the_spent_window_has_closed(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    with shop(path, []) as g:
+        g.stage(notice("n1", records=["t:1"]))
+        g.release("n1")
+        with g._transaction():
+            g._conn.execute("UPDATE ge_budgets SET window_start=0")
+    shop(path, [], content=window_card(7200), replace_config=True).close()
 
 
 # --- AC4: compatibility ----------------------------------------------------
@@ -486,7 +782,7 @@ def test_existing_public_calls_keep_their_signatures():
     }
     for name, names in expected.items():
         assert [p[0] for p in _parameters(getattr(GuardedEffects, name))] == names
-    # Opening stays positional in its old order; the hook is a new last field.
+    # Opening stays positional in its old order; new hooks are only appended.
     assert list(inspect.signature(Opening).parameters) == [
         "operation",
         "target",
@@ -495,6 +791,7 @@ def test_existing_public_calls_keep_their_signatures():
         "check",
         "max_dispatches",
         "recheck",
+        "records",
     ]
 
 
@@ -518,3 +815,68 @@ def test_a_controller_without_a_card_keeps_its_fingerprint_and_history(tmp_path)
         g.release("a1")
         assert "RELEASE_AUTHORIZED" not in kinds(g, "a1")
     build().close()
+
+
+# --- upgrade: a ledger that never uses budgets stays openable by 0.2.x -------
+
+
+def plain(path):
+    return GuardedEffects(
+        path,
+        owner="o",
+        program_version="v",
+        policy_version="p",
+        openings=[Opening("set", "pump", lambda r: {}, lambda r: True)],
+    )
+
+
+def schema_version(g):
+    return g._conn.execute(
+        "SELECT version FROM pdm_schema_versions WHERE kind='ge'"
+    ).fetchone()[0]
+
+
+def opens_as_0_2_x(path):
+    """What 0.2.x does on open: its two migration steps, nothing newer."""
+    db = ge.Database(path, lock_key="pdm:ge")
+    try:
+        db.migrate("ge", ge._GE_MIGRATIONS[:2])
+    finally:
+        db.close()
+
+
+def test_a_ledger_without_a_card_or_budgets_stays_at_the_0_2_x_schema(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    with plain(path) as g:
+        assert schema_version(g) == 2
+        assert g._conn.columns("ge_config")
+    plain(path).close()
+    opens_as_0_2_x(path)
+
+
+def test_using_a_card_takes_the_ledger_past_0_2_x_for_good(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    shop(path, []).close()
+    with pytest.raises(ConfigurationError, match="newer"):
+        opens_as_0_2_x(path)
+    # A controller without a card still opens it, at the schema it has.
+    with GuardedEffects(
+        path,
+        owner="other",
+        program_version="v",
+        policy_version="p",
+        openings=[Opening("set", "pump", lambda r: {}, lambda r: True)],
+    ) as g:
+        assert schema_version(g) == 3
+
+
+def test_charge_without_a_card_adds_the_budget_tables_when_first_used(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    key = BudgetKey("o", "m", "read_ticket", "d")
+    with plain(path) as g:
+        assert schema_version(g) == 2
+        g.charge(key, BudgetRule.from_mapping(rule()), records=["a"], nbytes=1, now=0)
+        assert schema_version(g) == 3
+    with pytest.raises(ConfigurationError, match="newer"):
+        opens_as_0_2_x(path)
+
