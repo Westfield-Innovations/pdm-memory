@@ -18,9 +18,11 @@ retention; they are never silently decayed like ordinary memories.
 Fast Restore V3 contracts (all optional; a controller without them behaves as
 before): a ``BoundaryCard`` the owner fixes at construction, cumulative
 read/release budgets kept in this database, and a release recheck at final
-dispatch. With a card, every release-time refusal is recorded as
-``RELEASE_DENIED`` and every admitted one as ``RELEASE_AUTHORIZED``, apart
-from the dispatch outcome that follows it.
+dispatch. With a card (or a recheck), a release refused at the card, the
+recheck or the budget is recorded as ``RELEASE_DENIED`` and every admitted one
+as ``RELEASE_AUTHORIZED``, apart from the dispatch outcome that follows it. A
+recheck that answers UNKNOWN is such a denial too; the action stays HELD. A
+read refused by ``charge()`` is recorded as ``READ_DENIED``.
 """
 
 from __future__ import annotations
@@ -740,6 +742,8 @@ class GuardedEffects:
                         ),
                     )
                 elif replace_config:
+                    if self._card is not None:
+                        self._assert_budgets_kept()
                     self._config_epoch = current["epoch"] + 1
                     self._conn.execute(
                         "UPDATE ge_config SET program_version=?,policy_version=?,openings_hash=?,epoch=? WHERE owner=?",
@@ -842,11 +846,69 @@ class GuardedEffects:
             raise TypeError("records must be a list of nonempty record references")
         if type(nbytes) is not int or nbytes < 0:
             raise ValueError("nbytes must be a nonnegative integer")
+        self._within_card(key, rule)
         with self._transaction():
             self._assert_current_config()
             failure = self._charge(key, rule, records, nbytes, _now() if now is None else now)
+            if failure is not None:
+                self._append(
+                    "READ_DENIED",
+                    {
+                        "operation": key.operation,
+                        "destination": key.destination,
+                        "window": failure[0],
+                        "measure": failure[1],
+                        "records": len(records),
+                        "bytes": nbytes,
+                        "card_revision": self._card.revision if self._card else None,
+                    },
+                )
         if failure is not None:
             raise BudgetExceeded(*failure)
+
+    def _within_card(self, key: BudgetKey, rule: BudgetRule) -> None:
+        """With a card in force, a charge is for an operation on it and under a
+        rule no looser than its own: same windows, no higher ceiling."""
+        if self._card is None:
+            return
+        allowed = self._card.budgets.get(key.operation)
+        if allowed is None:
+            raise ConfigurationError(f"{key.operation} is not on the card")
+        looser = [
+            name
+            for name in _BUDGET_FIELDS
+            if getattr(rule, name) != getattr(allowed, name)
+            and (name.endswith("_seconds") or getattr(rule, name) > getattr(allowed, name))
+        ]
+        if looser:
+            raise ConfigurationError(
+                f"the budget rule of {key.operation} is looser than the card's: {', '.join(looser)}"
+            )
+
+    def _assert_budgets_kept(self) -> None:
+        """A card whose window lengths differ would count from zero, so it may
+        not replace one while spent budget is still inside an open window."""
+        assert self._card is not None
+        admission = self._card.identity_admission
+        now = _now()
+        for row in self._conn.execute(
+            "SELECT operation, window_seconds, window_start, records, bytes, requests"
+            " FROM ge_budgets WHERE owner=? AND principal=? AND module=?",
+            (self.owner, admission["owner"], admission["module"]),
+        ).fetchall():
+            allowed = self._card.budgets.get(row["operation"])
+            spent = row["records"] or row["bytes"] or row["requests"]
+            if (
+                allowed is not None
+                and spent
+                and row["window_seconds"] not in (allowed.short_seconds, allowed.long_seconds)
+                and row["window_start"] + row["window_seconds"] > now
+            ):
+                raise ConfigurationError(
+                    f"the new card would reset the spent budget of {row['operation']}: its window"
+                    f" lengths change while a {row['window_seconds']} s window is still open;"
+                    " keep the lengths or wait until that window has closed"
+                )
 
     def _charge(
         self, key: BudgetKey, rule: BudgetRule, records: list[str], nbytes: int, now: float
@@ -933,7 +995,7 @@ class GuardedEffects:
     ) -> ActionReceipt:
         """Settle a release that will not dispatch. A refusal is recorded as a
         denial of its own, apart from the action's status."""
-        if self._records_releases and status == "REJECTED":
+        if self._records_releases and (status == "REJECTED" or stage in ("recheck", "budget")):
             self._append(
                 "RELEASE_DENIED",
                 {

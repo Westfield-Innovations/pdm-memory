@@ -598,7 +598,9 @@ def test_the_short_window_resets_but_the_long_window_holds(tmp_path):
     limit = BudgetRule.from_mapping(
         rule(short_seconds=60, short_records=2, long_seconds=86400, long_records=3)
     )
-    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+    content = card_content()
+    content["budgets"]["read_ticket"] = limit.to_mapping()
+    with shop(ledger_target(tmp_path, "g.db"), [], content=content) as g:
         g.charge(key, limit, records=["a", "b"], nbytes=1, now=0)
         with pytest.raises(BudgetExceeded):
             g.charge(key, limit, records=["c"], nbytes=1, now=30)
@@ -617,6 +619,123 @@ def test_a_release_budget_uses_the_card_identity_as_its_key(tmp_path):
             " WHERE owner='shop' ORDER BY window_seconds"
         ).fetchone()
         assert tuple(row) == ("the hand", "keeper", "send_notice", DESTINATION, 1)
+
+
+# --- the card holds the owner-side budgets too ------------------------------
+
+
+def test_charge_refuses_a_rule_looser_than_the_card_and_an_operation_off_it(tmp_path):
+    key = BudgetKey("the hand", "keeper", "read_ticket", "worker")
+    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+        for looser in (
+            rule(short_records=51),
+            rule(long_records=51),
+            rule(max_bytes=1_000_001),
+            rule(max_requests=101),
+            rule(short_seconds=60),
+            rule(long_seconds=172800),
+        ):
+            with pytest.raises(ConfigurationError, match="looser"):
+                g.charge(
+                    key,
+                    BudgetRule.from_mapping(looser),
+                    records=["t:1"],
+                    nbytes=1,
+                    now=0,
+                )
+        with pytest.raises(ConfigurationError, match="not on the card"):
+            g.charge(
+                BudgetKey("the hand", "keeper", "dump_everything", "worker"),
+                BudgetRule.from_mapping(rule()),
+                records=["t:1"],
+                nbytes=1,
+                now=0,
+            )
+        # The card's own rule, or a tighter one, is accepted.
+        g.charge(key, g.card.budgets["read_ticket"], records=["t:1"], nbytes=1, now=0)
+        g.charge(
+            key,
+            BudgetRule.from_mapping(rule(short_records=5)),
+            records=["t:2"],
+            nbytes=1,
+            now=0,
+        )
+
+
+def test_a_refused_read_is_kept_in_history(tmp_path):
+    key = BudgetKey("the hand", "keeper", "read_ticket", "worker")
+    tight = BudgetRule.from_mapping(rule(short_records=1))
+    with shop(ledger_target(tmp_path, "g.db"), []) as g:
+        g.charge(key, tight, records=["t:1"], nbytes=1, now=0)
+        assert "READ_DENIED" not in [e["kind"] for e in g.history()]
+        with pytest.raises(BudgetExceeded):
+            g.charge(key, tight, records=["t:2", "t:3"], nbytes=7, now=1)
+        denied = g.history()[-1]
+        assert denied["kind"] == "READ_DENIED"
+        assert denied["action_id"] is None
+        assert {
+            name: denied["payload"][name]
+            for name in ("operation", "destination", "window", "measure", "records", "bytes")
+        } == {
+            "operation": "read_ticket",
+            "destination": "worker",
+            "window": "short",
+            "measure": "records",
+            "records": 2,
+            "bytes": 7,
+        }
+        assert g.verify_history()
+
+
+def test_an_unknown_recheck_is_recorded_as_a_denial_of_its_own(tmp_path):
+    calls = []
+    with shop(
+        ledger_target(tmp_path, "g.db"), calls, recheck=lambda r: None
+    ) as g:
+        g.stage(notice())
+        assert g.release("n1").status == "HELD"
+        assert kinds(g, "n1")[-2:] == ["RELEASE_DENIED", "HELD"]
+        assert g.history("n1")[-2]["payload"]["stage"] == "recheck"
+    assert calls == []
+
+
+def window_card(short_seconds):
+    content = card_content()
+    content["revision"] = 4
+    content["budgets"]["send_notice"] = rule(
+        short_records=2, long_records=2, short_seconds=short_seconds
+    )
+    return content
+
+
+def test_a_new_card_revision_cannot_silently_reset_a_spent_budget(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    calls = []
+    with shop(path, calls) as g:
+        for action_id, ref in (("n1", "t:1"), ("n2", "t:2")):
+            g.stage(notice(action_id, records=[ref]))
+            assert g.release(action_id).status == "RETURNED"
+    with pytest.raises(ConfigurationError, match="reset the spent budget"):
+        shop(path, calls, content=window_card(7200), replace_config=True)
+    # The refused replacement left the old card in force and its budget spent.
+    with shop(path, calls) as g:
+        g.stage(notice("n3", records=["t:3"]))
+        assert g.release("n3").reason == "budget_exceeded"
+    # A new revision that keeps the window lengths keeps the spent budget.
+    with shop(path, calls, content=window_card(3600), replace_config=True) as g:
+        g.stage(notice("n4", records=["t:4"]))
+        assert g.release("n4").reason == "budget_exceeded"
+    assert len(calls) == 2
+
+
+def test_a_changed_window_is_accepted_once_the_spent_window_has_closed(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    with shop(path, []) as g:
+        g.stage(notice("n1", records=["t:1"]))
+        g.release("n1")
+        with g._transaction():
+            g._conn.execute("UPDATE ge_budgets SET window_start=0")
+    shop(path, [], content=window_card(7200), replace_config=True).close()
 
 
 # --- AC4: compatibility ----------------------------------------------------
