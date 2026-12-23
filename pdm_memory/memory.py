@@ -2822,7 +2822,13 @@ class Memory:
                 refresh_token=self._refresh_token,
                 refresh_url=companion_token_refresh_url(resolved_url),
             )
-            return CloudDriver(auth=auth, base_url=resolved_url, user=self._user)
+            driver = CloudDriver(auth=auth, base_url=resolved_url, user=self._user)
+            # Keep the session built from this Memory's own credentials. The
+            # server rotates refresh tokens, so a fresh JWTAuth from the first
+            # one fails as soon as any earlier call has refreshed.
+            if cloud_url is None and token is None:
+                self._cloud_driver = driver
+            return driver
         return None
 
 
