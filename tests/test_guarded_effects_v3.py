@@ -815,3 +815,68 @@ def test_a_controller_without_a_card_keeps_its_fingerprint_and_history(tmp_path)
         g.release("a1")
         assert "RELEASE_AUTHORIZED" not in kinds(g, "a1")
     build().close()
+
+
+# --- upgrade: a ledger that never uses budgets stays openable by 0.2.x -------
+
+
+def plain(path):
+    return GuardedEffects(
+        path,
+        owner="o",
+        program_version="v",
+        policy_version="p",
+        openings=[Opening("set", "pump", lambda r: {}, lambda r: True)],
+    )
+
+
+def schema_version(g):
+    return g._conn.execute(
+        "SELECT version FROM pdm_schema_versions WHERE kind='ge'"
+    ).fetchone()[0]
+
+
+def opens_as_0_2_x(path):
+    """What 0.2.x does on open: its two migration steps, nothing newer."""
+    db = ge.Database(path, lock_key="pdm:ge")
+    try:
+        db.migrate("ge", ge._GE_MIGRATIONS[:2])
+    finally:
+        db.close()
+
+
+def test_a_ledger_without_a_card_or_budgets_stays_at_the_0_2_x_schema(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    with plain(path) as g:
+        assert schema_version(g) == 2
+        assert g._conn.columns("ge_config")
+    plain(path).close()
+    opens_as_0_2_x(path)
+
+
+def test_using_a_card_takes_the_ledger_past_0_2_x_for_good(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    shop(path, []).close()
+    with pytest.raises(ConfigurationError, match="newer"):
+        opens_as_0_2_x(path)
+    # A controller without a card still opens it, at the schema it has.
+    with GuardedEffects(
+        path,
+        owner="other",
+        program_version="v",
+        policy_version="p",
+        openings=[Opening("set", "pump", lambda r: {}, lambda r: True)],
+    ) as g:
+        assert schema_version(g) == 3
+
+
+def test_charge_without_a_card_adds_the_budget_tables_when_first_used(tmp_path):
+    path = ledger_target(tmp_path, "g.db")
+    key = BudgetKey("o", "m", "read_ticket", "d")
+    with plain(path) as g:
+        assert schema_version(g) == 2
+        g.charge(key, BudgetRule.from_mapping(rule()), records=["a"], nbytes=1, now=0)
+        assert schema_version(g) == 3
+    with pytest.raises(ConfigurationError, match="newer"):
+        opens_as_0_2_x(path)
+

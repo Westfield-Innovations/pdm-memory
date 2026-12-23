@@ -606,6 +606,10 @@ def _ge_budgets(db: Database) -> None:
 
 # Append a step to change the schema; never edit a step that has shipped.
 _GE_MIGRATIONS = (_ge_tables, _ge_openings_hash, _ge_budgets)
+# The schema 0.2.x releases know. The budget tables are added only once a card
+# or ``charge()`` needs them, so a ledger that never uses budgets stays
+# openable by 0.2.x; the step cannot be undone.
+_GE_BASE_STEPS = 2
 
 
 class GuardedEffects:
@@ -716,9 +720,12 @@ class GuardedEffects:
         self._openings_hash = _openings_hash(self._openings, self._card)
         self._lock = threading.RLock()
         self._in_flight: set[str] = set()
+        self._budgets_ready = self._card is not None
         self._conn = Database(path, lock_key="pdm:ge")
         try:
-            self._conn.migrate("ge", _GE_MIGRATIONS)
+            self._conn.migrate(
+                "ge", _GE_MIGRATIONS, upto=len(_GE_MIGRATIONS) if self._card else _GE_BASE_STEPS
+            )
         except BaseException:
             self._conn.close()
             raise
@@ -847,6 +854,10 @@ class GuardedEffects:
         if type(nbytes) is not int or nbytes < 0:
             raise ValueError("nbytes must be a nonnegative integer")
         self._within_card(key, rule)
+        with self._lock:
+            if self._card is None and not self._budgets_ready:
+                self._conn.migrate("ge", _GE_MIGRATIONS)
+            self._budgets_ready = True
         with self._transaction():
             self._assert_current_config()
             failure = self._charge(key, rule, records, nbytes, _now() if now is None else now)
