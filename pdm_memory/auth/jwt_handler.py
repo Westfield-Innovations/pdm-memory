@@ -78,6 +78,12 @@ class JWTAuth:
             if new_token:
                 self._token = new_token
                 self._expires_at = self._decode_exp(new_token)
+                # The server rotates refresh tokens and blacklists the one it
+                # was sent, so the next refresh must use the new one. It comes
+                # in the body, or only in the refresh_token cookie.
+                new_refresh = data.get("refresh") or resp.cookies.get("refresh_token")
+                if isinstance(new_refresh, str) and new_refresh:
+                    self._refresh_token = new_refresh
                 logger.debug("[JWTAuth] Token refreshed successfully")
                 return True
         except Exception as e:
