@@ -23,6 +23,13 @@ whole feature outside the frozen surface.
 One call, one event row, two signatures, one mention, one entity — which is
 AC1 stated as an API rather than as a schema.
 
+``about`` takes one name or several, each with a type. A plain string is a
+person; a mapping gives ``name`` and, optionally, ``entity_type``; a list holds
+either. The first name is the fact's main subject.
+
+    "about": [{"name": "Acme", "entity_type": "organization"},
+              {"name": "Riga", "entity_type": "place"}, "Alex"]
+
 When the licence question is settled, these methods move onto ``Memory``
 verbatim and this class becomes a two-line alias.
 """
@@ -38,15 +45,78 @@ from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.storage.event_hash import compute_content_hash
 from pdm_memory.storage.schema import hash_fact_text
 from pdm_memory.storage.events import (
+    ENTITY_TYPES,
     EntityMentionRecord,
     EntityRecord,
     IntegrityReport,
     SourceEventRecord,
+    normalize_surface,
     storage_supports_events,
 )
 from pdm_memory.storage.fields import RelationshipRecord
 
 logger = logging.getLogger(__name__)
+
+
+def _named_things(about: Any, *, position: int) -> list[tuple[str, str]]:
+    """
+    The (name, type) pairs a fact's ``about`` stands for, in the order given.
+
+    Names stay exactly as written; an exact repeat is dropped. ``None``, ``""``
+    and an empty list or tuple mean no name. Anything else that is not a
+    name, a mapping with ``name`` and optionally ``entity_type``, or a list or
+    tuple of those, raises ``ValueError`` naming the fact's *position*. The
+    same name with two types in one fact raises too, since a fact keeps one
+    identity per name. Nothing here quotes the fact's text.
+    """
+    where = f"facts[{position}].about"
+    if about is None or about == "" or (
+        isinstance(about, (list, tuple)) and len(about) == 0
+    ):
+        return []
+    items = list(about) if isinstance(about, (list, tuple)) else [about]
+    pairs: list[tuple[str, str]] = []
+    type_of: dict[str, str] = {}
+    for item in items:
+        if isinstance(item, str):
+            name, entity_type = item, "person"
+        elif isinstance(item, Mapping):
+            unknown = sorted(str(key) for key in set(item) - {"name", "entity_type"})
+            if unknown:
+                raise ValueError(
+                    f"{where}: a name takes only 'name' and 'entity_type', got {unknown}"
+                )
+            name = item.get("name")
+            entity_type = item.get("entity_type", "person")
+        else:
+            raise ValueError(
+                f"{where}: expected a name, a mapping or a list of those, "
+                f"got {type(item).__name__}"
+            )
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{where}: every name must be a non-blank string")
+        if entity_type not in ENTITY_TYPES:
+            raise ValueError(
+                f"{where}: entity_type must be one of {sorted(ENTITY_TYPES)}, "
+                f"got {entity_type!r}"
+            )
+        norm = normalize_surface(name)
+        if type_of.setdefault(norm, entity_type) != entity_type:
+            raise ValueError(
+                f"{where}: one name cannot have two types in one fact; "
+                "merge the identities afterwards if they are one thing"
+            )
+        if (name, entity_type) not in pairs:
+            pairs.append((name, entity_type))
+    return pairs
+
+
+def _gives_structured_about(facts: Sequence[Mapping[str, Any]]) -> bool:
+    """True when any fact gives ``about`` as a mapping, a list or a tuple."""
+    return any(
+        isinstance(fact.get("about"), (Mapping, list, tuple)) for fact in facts
+    )
+
 
 __all__ = ["EventLog", "PayloadMismatch"]
 
@@ -312,9 +382,13 @@ class EventLog:
         One event, many signatures, with provenance and identity wired up.
 
         Each entry in *facts* takes ``text`` plus whatever ``Memory.save``
-        accepts, and optionally ``about`` — a name as written in the source.
-        A name produces a mention (evidence, always recorded) and, through the
-        name-and-field rule, an identity the signature points at.
+        accepts, and optionally ``about``: one name as written in the source,
+        a ``{"name", "entity_type"}`` mapping, or a list of either. A name
+        produces a mention (evidence, always recorded) and, through the
+        name-field-and-type rule, an identity. The first name is the fact's
+        main subject, the one the signature points at. A name with no type is
+        a person. Every ``about`` is checked before anything is written, and
+        a bad one raises ``ValueError`` naming the fact's position.
 
         Re-ingesting the same payload reuses the event and re-records nothing:
         the event dedupes on its hash, the mention on its own key.
@@ -322,11 +396,19 @@ class EventLog:
         Returns ``{"source_event_id", "signature_ids", "signatures_reused",
         "entity_ids", "deduplicated"}``. ``signatures_reused`` counts facts
         that were already on file under an earlier event — their provenance
-        stays with the message that first carried them.
+        stays with the message that first carried them. When at least one fact
+        gives ``about`` as a mapping, list or tuple, the result also has
+        ``fact_entity_ids``: one list per fact, one identity per distinct
+        name, in the order given. Plain names alone leave it out. ``entity_ids`` maps a name to its identity;
+        when one name has two types in different facts, it keeps the first.
         """
+        names = [
+            _named_things(fact.get("about"), position=position)
+            for position, fact in enumerate(facts)
+        ]
         if self._cloud_events:
             return self._ingest_in_cloud(
-                event=event, facts=facts, payload=payload, field_id=field_id
+                event=event, facts=facts, names=names, payload=payload, field_id=field_id
             )
         self._require_events()
         # No probe before the write. save_source_event is idempotent on the
@@ -338,25 +420,30 @@ class EventLog:
 
         signature_ids: list[str] = []
         entity_ids: dict[str, str] = {}
+        fact_entity_ids: list[list[str | None]] = []
         reused = 0
 
-        for fact in facts:
+        for fact, pairs in zip(facts, names):
             spec = dict(fact)
             text = spec.pop("text")
-            about = spec.pop("about", None)
+            spec.pop("about", None)
 
             memory_id = self._memory.save(text, **spec)
             signature_ids.append(memory_id)
 
-            entity_id = None
-            if about:
-                entity_id = self.mention(
-                    about,
+            resolved: list[str | None] = []
+            for name, entity_type in pairs:
+                found = self.mention(
+                    name,
                     field_id=field_id,
                     source_event_id=event_id,
                     signature_id=memory_id,
+                    entity_type=entity_type,
                 )
-                entity_ids[about] = entity_id
+                resolved.append(found)
+                entity_ids.setdefault(name, found)
+            fact_entity_ids.append(resolved)
+            entity_id = resolved[0] if resolved else None
 
             # Memory.save deduplicates on text, so this id may belong to a
             # signature an earlier event already produced. link_signature says
@@ -381,19 +468,23 @@ class EventLog:
                     memory_id, field_id, user=self._user
                 )
 
-        return {
+        result = {
             "source_event_id": event_id,
             "signature_ids": signature_ids,
             "signatures_reused": reused,
             "entity_ids": entity_ids,
             "deduplicated": seen_before,
         }
+        if _gives_structured_about(facts):
+            result["fact_entity_ids"] = fact_entity_ids
+        return result
 
     def _ingest_in_cloud(
         self,
         *,
         event: SourceEventRecord,
         facts: Sequence[dict[str, Any]],
+        names: Sequence[list[tuple[str, str]]],
         payload: str,
         field_id: str,
     ) -> dict[str, Any]:
@@ -408,12 +499,13 @@ class EventLog:
 
         signature_ids: list[str] = []
         entity_ids: dict[str, str] = {}
+        fact_entity_ids: list[list[str | None]] = []
         reused = 0
 
-        for fact in facts:
+        for fact, pairs in zip(facts, names):
             spec = dict(fact)
             text = spec.pop("text")
-            about = spec.pop("about", None)
+            spec.pop("about", None)
 
             # ``save`` on a cloud store already gives a new fact its own
             # provenance, so ``linked`` is False for a fresh fact as well as for
@@ -429,8 +521,8 @@ class EventLog:
             signature_ids.append(memory_id)
 
             entities = []
-            if about:
-                mention: dict[str, Any] = {"surface_form": about}
+            for name, _entity_type in pairs:
+                mention: dict[str, Any] = {"surface_form": name}
                 if field_id:
                     mention["field_id"] = field_id
                 entities.append(mention)
@@ -438,17 +530,15 @@ class EventLog:
             out = self._storage.attach_signature(event_id, memory_id, entities=entities)
             if on_file and not out.get("linked"):
                 reused += 1
-            if about:
-                resolved = next(
-                    (
-                        m["entity_id"]
-                        for m in out.get("mentions") or []
-                        if m.get("entity_id")
-                    ),
-                    None,
-                )
-                if resolved:
-                    entity_ids[about] = resolved
+            answers = out.get("mentions") or []
+            resolved: list[str | None] = []
+            for index, (name, _entity_type) in enumerate(pairs):
+                answer = answers[index] if index < len(answers) else {}
+                found = answer.get("entity_id") or None
+                resolved.append(found)
+                if found:
+                    entity_ids.setdefault(name, found)
+            fact_entity_ids.append(resolved)
 
             # Companion refuses a second filing of the same fact in the same
             # field, so a repeated ingest files only what is not filed yet.
@@ -459,13 +549,16 @@ class EventLog:
                     memory_id, field_id, user=self._user
                 )
 
-        return {
+        result = {
             "source_event_id": event_id,
             "signature_ids": signature_ids,
             "signatures_reused": reused,
             "entity_ids": entity_ids,
             "deduplicated": seen_before,
         }
+        if _gives_structured_about(facts):
+            result["fact_entity_ids"] = fact_entity_ids
+        return result
 
     # ------------------------------------------------------------------
     # Identity
@@ -478,16 +571,29 @@ class EventLog:
         field_id: str = "",
         source_event_id: str = "",
         signature_id: str = "",
+        entity_type: str = "person",
         resolve: bool = True,
     ) -> str | None:
         """
-        Record that a name was used, and resolve it under the default rule.
+        Record that a name was used, and resolve it under the default rule:
+        same name, field and *entity_type* is the same thing. The type is one
+        of ``ENTITY_TYPES`` and defaults to a person.
 
         Pass ``resolve=False`` to record the evidence and leave attribution for
         later — the honest choice when the field is not known yet, since a
-        resolution made without one is a guess wearing a provenance label.
+        resolution made without one is a guess wearing a provenance label. A
+        mention keeps no type of its own, so ``resolve=False`` with a type
+        other than person raises rather than lose it.
         """
         self._require_events()
+        if entity_type not in ENTITY_TYPES:
+            raise ValueError(
+                f"entity_type must be one of {sorted(ENTITY_TYPES)}, got {entity_type!r}"
+            )
+        if not resolve and entity_type != "person":
+            raise ValueError(
+                "entity_type needs resolve=True: an unresolved mention keeps no type"
+            )
         record = EntityMentionRecord(
             user=self._user,
             surface_form=surface_form,
@@ -500,7 +606,10 @@ class EventLog:
             return None
 
         entity_id = self._storage.resolve_or_create_entity(
-            user=self._user, surface_form=surface_form, field_id=field_id
+            user=self._user,
+            surface_form=surface_form,
+            field_id=field_id,
+            entity_type=entity_type,
         )
         self._storage.resolve_mention(
             mention_id, entity_id=entity_id, method="same_name_same_field"

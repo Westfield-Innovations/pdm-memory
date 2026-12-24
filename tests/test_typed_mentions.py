@@ -5,7 +5,9 @@ import threading
 
 import pytest
 
+from pdm_memory import Memory
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.event_log import EventLog
 from pdm_memory.io.backup import BackupCollection
 from pdm_memory.io.recovery_secret import new_recovery_secret
 from pdm_memory.io.restore import prepare_restore
@@ -221,3 +223,190 @@ def test_a_backup_with_two_types_restores_from_an_encrypted_store(tmp_path):
         ]
     finally:
         driver.close()
+
+
+# ---------------------------------------------------------------------------
+# Local ingest and mention
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def log(store):
+    return EventLog(Memory(user="u", storage=store))
+
+
+def ingest(log, facts, reference="m:1", field_id="work"):
+    return log.ingest(
+        event=log.event(raw_reference=reference), payload="p", field_id=field_id, facts=facts
+    )
+
+
+def counts(store):
+    return (
+        len(store.list_entities(user="u")),
+        len(list(store.iter_mentions(user="u"))),
+        len(store.list(user="u")),
+        len(store.list_source_events(user="u")),
+    )
+
+
+ACME = {"name": "Acme", "entity_type": "organization"}
+RIGA = {"name": "Riga", "entity_type": "place"}
+
+
+def test_a_fact_names_an_organization_and_a_place(log, store):
+    out = ingest(log, [{"text": "Acme opened a plant in Riga", "about": [ACME, RIGA]}])
+    acme, riga = out["fact_entity_ids"][0]
+    assert [store.get_entity(i).entity_type for i in (acme, riga)] == ["organization", "place"]
+    assert out["entity_ids"] == {"Acme": acme, "Riga": riga}
+    mentions = {m.surface_form: m for m in store.iter_mentions(user="u")}
+    assert mentions["Acme"].entity_id == acme and mentions["Riga"].entity_id == riga
+    assert {m.signature_id for m in mentions.values()} == {out["signature_ids"][0]}
+    assert [r.id for r in log.about(acme)] == out["signature_ids"]  # the main subject
+    assert log.about(riga) == []
+
+
+def test_a_plain_name_is_one_person_and_one_mention(log, store):
+    out = ingest(log, [{"text": "Alex owns it", "about": "Alex"}])
+    assert set(out) == {
+        "source_event_id", "signature_ids", "signatures_reused", "entity_ids",
+        "deduplicated",
+    }
+    (entity_id,) = out["entity_ids"].values()
+    assert list(out["entity_ids"]) == ["Alex"]
+    assert out["signatures_reused"] == 0 and out["deduplicated"] is False
+    assert store.get_entity(entity_id).entity_type == "person"
+    assert len(list(store.iter_mentions(user="u"))) == 1
+
+
+def test_the_same_event_saved_twice_adds_nothing(log, store):
+    facts = [{"text": "Acme opened a plant in Riga", "about": [ACME, RIGA]}]
+    first = ingest(log, facts)
+    before = counts(store)
+    second = ingest(log, facts)
+    assert counts(store) == before
+    assert second["fact_entity_ids"] == first["fact_entity_ids"]
+    assert second["deduplicated"] is True
+
+
+def test_one_name_with_two_types_in_two_facts_is_two_ids(log):
+    out = ingest(log, [
+        {"text": "Apple sells phones", "about": {"name": "Apple", "entity_type": "organization"}},
+        {"text": "The apple is ripe", "about": {"name": "Apple", "entity_type": "artifact"}},
+    ])
+    (first,), (second,) = out["fact_entity_ids"]
+    assert first != second
+
+
+def test_two_spellings_of_one_name_are_two_mentions_and_one_identity(log, store):
+    out = ingest(log, [{"text": "Acme and ACME", "about": ("Acme", {"name": "ACME"})}])
+    assert len(set(out["fact_entity_ids"][0])) == 1 and len(out["fact_entity_ids"][0]) == 2
+    assert sorted(m.surface_form for m in store.iter_mentions(user="u")) == ["ACME", "Acme"]
+    assert len(store.list_entities(user="u")) == 1
+
+
+def test_an_exact_repeat_of_a_name_is_one_mention(log, store):
+    out = ingest(log, [{"text": "Alex twice", "about": ["Alex", "Alex", {"name": "Alex"}]}])
+    assert len(out["fact_entity_ids"][0]) == 1
+    assert len(list(store.iter_mentions(user="u"))) == 1
+
+
+@pytest.mark.parametrize("about", [None, ""])
+def test_no_name_means_no_mention_and_no_per_fact_key(log, store, about):
+    out = ingest(log, [{"text": "nobody here", "about": about}])
+    assert "fact_entity_ids" not in out and out["entity_ids"] == {}
+    assert list(store.iter_mentions(user="u")) == []
+
+
+def test_an_empty_list_means_no_mention_but_has_the_per_fact_key(log, store):
+    out = ingest(log, [{"text": "nobody here", "about": []}])
+    assert out["fact_entity_ids"] == [[]] and out["entity_ids"] == {}
+    assert list(store.iter_mentions(user="u")) == []
+
+
+def test_only_plain_names_return_exactly_the_old_keys(log):
+    out = ingest(log, [{"text": "one", "about": "Alex"}, {"text": "two"}])
+    assert "fact_entity_ids" not in out
+
+
+def test_a_plain_name_and_a_list_return_the_per_fact_key_for_both(log):
+    out = ingest(log, [{"text": "one", "about": "Alex"}, {"text": "two", "about": [ACME]}])
+    assert len(out["fact_entity_ids"]) == 2
+    assert all(len(ids) == 1 for ids in out["fact_entity_ids"])
+
+
+BAD_ABOUT = [
+    {"name": "Acme", "entity_type": "company"},
+    {"name": "Acme", "entity_type": None},
+    {"entity_type": "place"},
+    {"name": "  "},
+    {"name": "Acme", "type": "place"},
+    42,
+    [["Acme"]],
+    ["Acme", {"name": "acme", "entity_type": "organization"}],
+    [{"name": "Acme", "entity_type": "organization"}, {"name": "acme"}],
+    ["Acme", 7],
+]
+
+
+@pytest.mark.parametrize("about", BAD_ABOUT)
+def test_a_bad_name_is_refused_before_anything_is_written(log, store, about):
+    before = counts(store)
+    facts = [{"text": "fine fact one", "about": "Alex"}, {"text": "secret text 99", "about": about}]
+    with pytest.raises(ValueError, match=r"facts\[1\]") as caught:
+        ingest(log, facts)
+    assert "secret text 99" not in str(caught.value)
+    assert counts(store) == before
+
+
+def test_a_fact_on_file_from_an_earlier_event_keeps_its_main_subject(log, store):
+    first = ingest(log, [{"text": "Acme opened a plant", "about": ACME}], reference="m:1")
+    second = ingest(log, [{"text": "Acme opened a plant", "about": [RIGA, ACME]}], reference="m:2")
+    assert second["signatures_reused"] == 1
+    riga, acme = second["fact_entity_ids"][0]
+    assert acme == first["fact_entity_ids"][0][0]
+    assert [r.id for r in log.about(acme)] == first["signature_ids"]
+    assert log.about(riga) == []
+    assert len(list(store.iter_mentions(user="u"))) == 3
+
+
+def test_a_corrected_type_makes_a_second_identity_the_mention_follows(log, store):
+    old = ingest(log, [{"text": "Mercury leads", "about": {"name": "Mercury"}}])
+    new = ingest(log, [{"text": "Mercury leads", "about": {"name": "Mercury", "entity_type": "place"}}])
+    ((old_id,),), ((new_id,),) = old["fact_entity_ids"], new["fact_entity_ids"]
+    assert old_id != new_id
+    (mention,) = list(store.iter_mentions(user="u"))
+    assert mention.entity_id == new_id
+    assert [r.id for r in log.about(old_id)] == old["signature_ids"]
+    log.merge(new_id, old_id)
+    assert [r.id for r in log.about(new_id)] == old["signature_ids"]
+
+
+def test_a_confirmed_mention_keeps_its_identity_when_saved_again(log, store):
+    facts = [{"text": "Mercury leads", "about": {"name": "Mercury", "entity_type": "place"}}]
+    out = ingest(log, facts)
+    other = resolve(store, "Mercury", "project", field_id="elsewhere")
+    (mention,) = list(store.iter_mentions(user="u"))
+    log.confirm(mention.id, other)
+    ingest(log, facts)
+    (again,) = list(store.iter_mentions(user="u"))
+    assert again.entity_id == other != out["fact_entity_ids"][0][0]
+
+
+def test_mention_takes_a_type(log, store):
+    entity_id = log.mention("Acme", field_id="work", entity_type="organization")
+    assert store.get_entity(entity_id).entity_type == "organization"
+
+
+def test_mention_refuses_an_unknown_type_and_writes_nothing(log, store):
+    with pytest.raises(ValueError, match="entity_type"):
+        log.mention("Acme", field_id="work", entity_type="company")
+    assert counts(store) == (0, 0, 0, 0)
+
+
+def test_an_unresolved_mention_cannot_keep_a_type(log, store):
+    with pytest.raises(ValueError, match="entity_type"):
+        log.mention("Acme", entity_type="organization", resolve=False)
+    assert list(store.iter_mentions(user="u")) == []
+    assert log.mention("Acme", resolve=False) is None
+    assert len(list(store.iter_mentions(user="u"))) == 1
