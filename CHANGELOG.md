@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A fact can name several things, each with a type (`person`, `organization`,
+  `project`, `place`, `artifact`, `other`). `EventLog.ingest` takes `about` as
+  a name, a mapping or a list, and returns `fact_entity_ids` when a fact gives
+  a mapping or a list. `EventLog.mention` takes `entity_type`.
+- The type is part of an entity's identity in local stores, and the store
+  upgrades its index on open. An older SDK can open an upgraded store but may
+  return either identity when a name has two types, and it refuses a backup
+  holding such a pair.
+- Cloud ingest sends each name's type.
+
 ## 0.3.1
 
 Fixes to the boundary card, release budgets and release recheck of

@@ -521,10 +521,12 @@ class EventLog:
             signature_ids.append(memory_id)
 
             entities = []
-            for name, _entity_type in pairs:
+            for name, entity_type in pairs:
                 mention: dict[str, Any] = {"surface_form": name}
                 if field_id:
                     mention["field_id"] = field_id
+                if entity_type != "person":
+                    mention["entity_type"] = entity_type
                 entities.append(mention)
 
             out = self._storage.attach_signature(event_id, memory_id, entities=entities)
