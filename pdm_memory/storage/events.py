@@ -42,8 +42,15 @@ from pdm_memory.storage.event_hash import (
 
 logger = logging.getLogger(__name__)
 
+# What a name can be. The server accepts the same six; a name with no type is
+# a person.
+ENTITY_TYPES: frozenset[str] = frozenset(
+    {"person", "organization", "project", "place", "artifact", "other"}
+)
+
 __all__ = [
     "CONTENT_HASH_VERSION",
+    "ENTITY_TYPES",
     "RESOLUTION_METHODS",
     "AppendOnlyViolation",
     "IntegrityReport",
@@ -538,13 +545,15 @@ CREATE TABLE IF NOT EXISTS pdm_entities (
 -- Intentionally NOT unique on (user, canonical_name): two different people
 -- called Alex must coexist. Uniqueness lives on the triple below, with
 -- disambiguator defaulting to '' rather than NULL so the index behaves
--- identically in SQLite and PostgreSQL.
+-- identically in SQLite and PostgreSQL. The origin index below says what the
+-- same thing is: same name, same field and same type. Two types under one
+-- name and field are two identities.
 CREATE INDEX IF NOT EXISTS idx_pdm_entities_user_name
     ON pdm_entities (user, canonical_norm);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_entities_identity
     ON pdm_entities (user, canonical_norm, disambiguator);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_entities_origin
-    ON pdm_entities (user, canonical_norm, origin_field_id);
+    ON pdm_entities (user, canonical_norm, origin_field_id, entity_type);
 
 CREATE TABLE IF NOT EXISTS pdm_entity_mentions (
     id               TEXT PRIMARY KEY,
@@ -668,6 +677,38 @@ TRIGGERS_EVENTS_SQLITE = (
 # ---------------------------------------------------------------------------
 
 
+def _origin_index_has_type_sqlite(conn: Any) -> bool:
+    rows = conn.execute("PRAGMA index_info(idx_pdm_entities_origin)").fetchall()
+    return any(row[2] == "entity_type" for row in rows)
+
+
+def _upgrade_origin_index_sqlite(conn: Any) -> None:
+    """
+    Put ``entity_type`` into an origin index made before the type counted.
+
+    ``CREATE INDEX IF NOT EXISTS`` skips an index that exists under the old
+    definition, so the swap is explicit. It keeps the index name, so an older
+    SDK still opens the store. The new key is looser than the old one, so the
+    build cannot fail on rows the old index accepted. Nothing is locked when
+    the index is already right; otherwise the swap runs under a write lock
+    and is checked again inside it, so two openers swap once.
+    """
+    if _origin_index_has_type_sqlite(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _origin_index_has_type_sqlite(conn):
+            conn.execute("DROP INDEX IF EXISTS idx_pdm_entities_origin")
+            conn.execute(
+                "CREATE UNIQUE INDEX idx_pdm_entities_origin "
+                "ON pdm_entities (user, canonical_norm, origin_field_id, entity_type)"
+            )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def apply_event_migrations_sqlite(conn: Any) -> None:
     """
     Create the evidence tables on a new or existing SQLite database.
@@ -677,6 +718,7 @@ def apply_event_migrations_sqlite(conn: Any) -> None:
     migration that installs it.
     """
     conn.executescript(SCHEMA_EVENTS_SQLITE)
+    _upgrade_origin_index_sqlite(conn)
 
     existing = {row[1] for row in conn.execute("PRAGMA table_info(pdm_signatures)")}
     for column, decl in SIGNATURE_EVENT_COLUMNS:
@@ -873,7 +915,7 @@ CREATE INDEX IF NOT EXISTS idx_pdm_entities_user_name
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_entities_identity
     ON pdm_entities ("user", canonical_norm, disambiguator);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_entities_origin
-    ON pdm_entities ("user", canonical_norm, origin_field_id);
+    ON pdm_entities ("user", canonical_norm, origin_field_id, entity_type);
 
 CREATE TABLE IF NOT EXISTS pdm_entity_mentions (
     id               TEXT PRIMARY KEY,
@@ -958,6 +1000,29 @@ TRIGGERS_EVENTS_POSTGRES: tuple[str, ...] = tuple(
 )
 
 
+def _origin_index_has_type_postgres(conn: Any) -> bool:
+    row = conn.execute(
+        "SELECT indexdef FROM pg_indexes "
+        "WHERE schemaname = current_schema() AND indexname = 'idx_pdm_entities_origin'"
+    ).fetchone()
+    return row is not None and "entity_type" in row["indexdef"]
+
+
+def _upgrade_origin_index_postgres(conn: Any) -> None:
+    """The PostgreSQL twin of ``_upgrade_origin_index_sqlite``; the caller commits."""
+    if _origin_index_has_type_postgres(conn):
+        return
+    # Blocks other writers and other upgraders, not readers. The second opener
+    # waits here, then finds the index already right.
+    conn.execute("LOCK TABLE pdm_entities IN SHARE ROW EXCLUSIVE MODE")
+    if not _origin_index_has_type_postgres(conn):
+        conn.execute("DROP INDEX IF EXISTS idx_pdm_entities_origin")
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_pdm_entities_origin "
+            'ON pdm_entities ("user", canonical_norm, origin_field_id, entity_type)'
+        )
+
+
 def apply_event_migrations_postgres(conn: Any) -> None:
     """
     Create the evidence tables on a new or existing PostgreSQL database.
@@ -969,6 +1034,7 @@ def apply_event_migrations_postgres(conn: Any) -> None:
     for statement in SCHEMA_EVENTS_POSTGRES.split(";"):
         if statement.strip():
             conn.execute(statement)
+    _upgrade_origin_index_postgres(conn)
 
     for column, decl in SIGNATURE_EVENT_COLUMNS:
         conn.execute(

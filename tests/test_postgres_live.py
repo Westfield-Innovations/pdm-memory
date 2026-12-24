@@ -150,6 +150,59 @@ class TestIdentityOnPostgres:
         )
         assert work != family
 
+    def test_two_types_make_two_identities(self, driver, user):
+        organization = driver.resolve_or_create_entity(
+            user=user, surface_form="Apple", field_id="work", entity_type="organization"
+        )
+        artifact = driver.resolve_or_create_entity(
+            user=user, surface_form="Apple", field_id="work", entity_type="artifact"
+        )
+        assert organization != artifact
+        assert driver.resolve_or_create_entity(
+            user=user, surface_form="apple", field_id="work", entity_type="organization"
+        ) == organization
+
+    def test_an_old_index_is_upgraded_when_a_second_driver_opens(self, user):
+        """In a schema of its own: the old index cannot be rebuilt next to other tests' rows."""
+        import psycopg
+
+        from pdm_memory.storage.eventful_postgres import EventfulPostgresDriver
+
+        schema = f"old_{uuid.uuid4().hex[:10]}"
+        separator = "&" if "?" in DSN else "?"
+        scoped = f"{DSN}{separator}options=-csearch_path%3D{schema}"
+        with psycopg.connect(DSN, autocommit=True) as admin:
+            admin.execute(f"CREATE SCHEMA {schema}")
+        try:
+            first_driver = EventfulPostgresDriver(dsn=scoped)
+            first = first_driver.resolve_or_create_entity(
+                user=user, surface_form="Apple", field_id="work", entity_type="organization"
+            )
+            with first_driver.transaction():
+                conn = first_driver._conn()
+                conn.execute("DROP INDEX idx_pdm_entities_origin")
+                conn.execute(
+                    "CREATE UNIQUE INDEX idx_pdm_entities_origin "
+                    'ON pdm_entities ("user", canonical_norm, origin_field_id)'
+                )
+            second_driver = EventfulPostgresDriver(dsn=scoped)
+            try:
+                definition = second_driver._conn().execute(
+                    "SELECT indexdef FROM pg_indexes WHERE schemaname = %s "
+                    "AND indexname = 'idx_pdm_entities_origin'",
+                    (schema,),
+                ).fetchone()
+                assert "entity_type" in definition["indexdef"]
+                assert second_driver.resolve_or_create_entity(
+                    user=user, surface_form="Apple", field_id="work", entity_type="artifact"
+                ) != first
+            finally:
+                second_driver.close()
+                first_driver.close()
+        finally:
+            with psycopg.connect(DSN, autocommit=True) as admin:
+                admin.execute(f"DROP SCHEMA {schema} CASCADE")
+
     def test_concurrent_creation_settles_on_one(self, driver, user):
         """
         One driver, many threads — its connections are thread-local, so this is
