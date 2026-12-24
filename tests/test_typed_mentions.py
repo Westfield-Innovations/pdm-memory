@@ -410,3 +410,93 @@ def test_an_unresolved_mention_cannot_keep_a_type(log, store):
     assert list(store.iter_mentions(user="u")) == []
     assert log.mention("Acme", resolve=False) is None
     assert len(list(store.iter_mentions(user="u"))) == 1
+
+
+# ---------------------------------------------------------------------------
+# The field comes before the candidate limit
+# ---------------------------------------------------------------------------
+
+
+def save_filed(log, store, text, field_id, pressure, *, tags=("valve",)):
+    memory_id = log._memory.save(
+        text, tags=list(tags), p_magnitude=pressure, dedupe=False
+    )
+    if field_id:
+        store.file_signature_in_field(memory_id, field_id, user="u")
+    return memory_id
+
+
+def test_list_for_field_returns_this_field_and_unfiled_facts_only(log, store):
+    here = save_filed(log, store, "valve one here", "small", 50)
+    nowhere = save_filed(log, store, "valve two nowhere", "", 40)
+    save_filed(log, store, "valve three elsewhere", "big", 90)
+    found = store.list_for_field("small", user="u")
+    assert [record.id for record in found] == [here, nowhere]
+
+
+def test_list_for_field_follows_the_instant(log, store):
+    memory_id = save_filed(log, store, "valve one here", "", 50)
+    store.file_signature_in_field(
+        memory_id, "small", "2020-01-01T00:00:00+00:00", "2030-01-01T00:00:00+00:00", user="u"
+    )
+    during, after = "2029-06-01T00:00:00+00:00", "2031-01-01T00:00:00+00:00"
+    assert [r.id for r in store.list_for_field("small", during, user="u")] == [memory_id]
+    assert store.list_for_field("other", during, user="u") == []
+    # After the end the fact is filed nowhere, so any field may see it.
+    assert [r.id for r in store.list_for_field("other", after, user="u")] == [memory_id]
+
+
+def test_list_for_field_pages_over_equal_strength_without_loss_or_repeat(log, store):
+    ids = {save_filed(log, store, f"valve number {number}", "small", 50) for number in range(11)}
+    seen, cursor = [], None
+    while True:
+        page = store.list_for_field("small", user="u", limit=4, cursor_id=cursor)
+        seen += [record.id for record in page]
+        if len(page) < 4:
+            break
+        cursor = page[-1].id
+    assert len(seen) == len(set(seen)) == 11 and set(seen) == ids
+
+
+def test_list_for_field_filters_by_pressure_tags_and_deletion(log, store):
+    keep = save_filed(log, store, "valve keep", "small", 60, tags=("valve",))
+    save_filed(log, store, "weak valve", "small", 5, tags=("valve",))
+    save_filed(log, store, "pump other", "small", 60, tags=("pump",))
+    gone = save_filed(log, store, "valve gone", "small", 60, tags=("valve",))
+    store.delete(gone, user="u")
+    found = store.list_for_field("small", user="u", min_pressure=10, tag_any=["valve"])
+    assert [record.id for record in found] == [keep]
+
+
+def test_a_small_field_is_not_crowded_out_by_a_big_one(log, store):
+    for number in range(40):
+        save_filed(log, store, f"valve reading {number} in the plant", "big", 90)
+    wanted = save_filed(log, store, "valve in the small field is stuck", "small", 60)
+    hits = log.recall("which valve is stuck", k=3, field="small", candidate_limit=20)
+    assert [hit.id for hit in hits] == [wanted]
+
+
+def test_recall_pages_through_a_field_larger_than_one_page(log, store):
+    for number in range(1100):
+        save_filed(log, store, f"valve reading {number} here", "small", 50)
+    save_filed(log, store, "valve elsewhere", "big", 99)
+    hits = log.recall("valve reading", k=5, field="small", candidate_limit=1050)
+    assert len(hits) == 5
+
+
+def test_a_question_without_usable_words_still_applies_the_field(log, store):
+    save_filed(log, store, "valve in the big field", "big", 90)
+    wanted = save_filed(log, store, "valve in the small field", "small", 60)
+    hits = log.recall("the a of", k=5, field="small", candidate_limit=20)
+    assert [hit.id for hit in hits] == [wanted]
+
+
+def test_a_zero_candidate_limit_gives_an_empty_list(log, store):
+    save_filed(log, store, "valve in the small field", "small", 60)
+    assert log.recall("valve", k=5, field="small", candidate_limit=0) == []
+
+
+def test_recall_on_a_cloud_store_is_refused(log):
+    log._cloud_events = True
+    with pytest.raises(RuntimeError, match="local"):
+        log.recall("valve", field="small")

@@ -964,21 +964,26 @@ class EventLog:
 
         Scoped recall goes through this rather than ``Memory.recall`` because
         that method is frozen and cannot pass a field down to the engine.
+
+        The field is applied while the candidates are loaded, so a small field
+        is not crowded out by stronger facts filed in other fields.
+        ``candidate_limit`` counts facts the field may see, and ``0`` gives an
+        empty list. Local stores only: a cloud store raises ``RuntimeError``.
         """
         self._require_fields()
-        from pdm_memory.core.field_scoped_retrieval import FieldScopedRetrievalEngine
-
-        loader = getattr(self._memory, "_load_recall_candidates", None)
-        if callable(loader):
-            records = loader(
-                query=query,
-                min_pressure=min_pressure,
-                drawer=None,
-                candidate_limit=candidate_limit,
-                page_size=min(500, candidate_limit),
+        if self._cloud_events:
+            raise RuntimeError(
+                "EventLog.recall with a field works on local stores only; "
+                "a cloud store scopes its own queries on the server."
             )
-        else:  # pragma: no cover - only if Memory's internals move
-            records = self._storage.list(user=self._user, limit=candidate_limit)
+        from pdm_memory.core.field_scoped_retrieval import FieldScopedRetrievalEngine
+        from pdm_memory.core.retrieval import RetrievalEngine
+        from pdm_memory.storage.events import utc_now
+
+        if candidate_limit <= 0:
+            return []
+        if at is None:
+            at = utc_now()
 
         engine = self._memory._engine
         if not isinstance(engine, FieldScopedRetrievalEngine):
@@ -986,15 +991,46 @@ class EventLog:
         else:
             engine.bind(self._storage)
 
-        return engine.recall(
-            records=records,
-            query=query,
-            k=k,
-            field=field,
-            at=at,
-            follow_links=follow_links,
-            user=self._user,
-        )
+        page_size = max(500, candidate_limit)
+
+        def load(tag_any: list[str] | None) -> list[SignatureRecord]:
+            kept: list[SignatureRecord] = []
+            cursor_id: str | None = None
+            while len(kept) < candidate_limit:
+                page = self._storage.list_for_field(
+                    field,
+                    at,
+                    user=self._user,
+                    limit=page_size,
+                    min_pressure=min_pressure,
+                    tag_any=tag_any,
+                    cursor_id=cursor_id,
+                )
+                kept.extend(
+                    engine.scope(
+                        page,
+                        field=field,
+                        at=at,
+                        follow_links=follow_links,
+                        user=self._user,
+                    )
+                )
+                if len(page) < page_size:
+                    break
+                cursor_id = page[-1].id
+            return kept[:candidate_limit]
+
+        cue_words = RetrievalEngine._cue_words(query) if query else []
+        records = load(cue_words or None)
+        if cue_words and len(records) < min(candidate_limit, 500):
+            by_id = {record.id: record for record in records}
+            for record in load(None):
+                by_id.setdefault(record.id, record)
+            records = sorted(
+                by_id.values(), key=lambda record: (record.p_magnitude, record.id), reverse=True
+            )[:candidate_limit]
+
+        return engine.recall(records=records, query=query, k=k, user=self._user)
 
     def _require_fields(self) -> None:
         if not self._fields_supported:

@@ -485,6 +485,9 @@ out["fact_entity_ids"]   # [[acme_id, riga_id]], one list per fact
   bad `about` raises `ValueError` before anything is written.
 - If two identities turn out to be one thing, join them with
   `log.merge(new_id, old_id)`.
+- `EventLog.recall(query, field=...)` works on local stores. The field is
+  applied before the candidate limit, so a small field is not crowded out by
+  stronger facts filed in other fields.
 - The cloud server accepts the type, but still treats one name in one field as
   one thing, so two types stay apart only in local stores for now.
 

@@ -11,6 +11,11 @@
   return either identity when a name has two types, and it refuses a backup
   holding such a pair.
 - Cloud ingest sends each name's type.
+- Fix: `EventLog.recall(..., field=...)` loaded the strongest facts of the
+  whole store and only then dropped other fields' facts, so a small field could
+  come back empty. It now applies the field while loading, and
+  `candidate_limit` counts facts the field may see. Local stores only; a cloud
+  store raises `RuntimeError`.
 
 ## 0.3.1
 

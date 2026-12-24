@@ -281,6 +281,14 @@ class TestIngest:
         driver.attach_signature.assert_not_called()
 
 
+class TestRecallInField:
+    def test_a_cloud_store_refuses_it_before_anything_is_read(self, log, driver):
+        driver.list_for_field = MagicMock()
+        with pytest.raises(RuntimeError, match="local stores only"):
+            log.recall("valve", field="westfield")
+        driver.list_for_field.assert_not_called()
+
+
 class TestExtractSignatures:
     def test_delegates_and_reads_the_records_back(self, log, driver):
         record = SignatureRecord(compressed_fact=TEXT)
