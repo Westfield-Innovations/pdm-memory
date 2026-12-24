@@ -175,3 +175,17 @@ def test_one_records_references_are_stored_once_and_in_batches(monkeypatch):
     finally:
         checker.close()
     assert max(held) <= 1_000
+
+
+def test_two_types_under_one_name_and_field_are_two_origins():
+    named = {"canonical_name": "Apple", "origin_field_id": "work"}
+    assert check(
+        entity("p", **named, entity_type="organization", disambiguator=""),
+        entity("q", **named, entity_type="artifact", disambiguator="work"),
+    )["c"]["entity"] == 2
+
+
+def test_one_type_under_one_name_and_field_is_still_refused():
+    named = {"canonical_name": "Apple", "origin_field_id": "work", "entity_type": "place"}
+    with pytest.raises(InvalidBackupError):
+        check(entity("p", **named, disambiguator=""), entity("q", **named, disambiguator="work"))

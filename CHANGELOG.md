@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- A fact can name several things, each with a type (`person`, `organization`,
+  `project`, `place`, `artifact`, `other`). `EventLog.ingest` takes `about` as
+  a name, a mapping or a list, and returns `fact_entity_ids` when a fact gives
+  a mapping or a list. `EventLog.mention` takes `entity_type`.
+- The type is part of an entity's identity in local stores, and the store
+  upgrades its index on open. An older SDK can open an upgraded plain store but may
+  return either identity when a name has two types, and it refuses a backup
+  holding such a pair.
+- The encrypted store's schema version is now 2. A version 1 store is copied
+  to `memory.before-1.pdmstore` and upgraded when it is opened. An older SDK
+  refuses the upgraded store with `store_newer_than_app`.
+- Cloud ingest sends each name's type.
+- Fix: `EventLog.recall(..., field=...)` loaded the strongest facts of the
+  whole store and only then dropped other fields' facts, so a small field could
+  come back empty. It now applies the field while loading, and
+  `candidate_limit` counts facts the field may see. Local stores only; a cloud
+  store raises `RuntimeError`.
+
 ## 0.3.1
 
 Fixes to the boundary card, release budgets and release recheck of

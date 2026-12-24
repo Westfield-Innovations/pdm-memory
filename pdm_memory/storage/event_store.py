@@ -403,7 +403,8 @@ class EventStoreMixin:
         entity_type: str = "person",
     ) -> str:
         """
-        The default rule: same name in the same field is the same person.
+        The default rule: same name, in the same field, of the same type is
+        the same thing. Without a type the name is a person.
 
         Two mentions of "Alex" inside Work are one colleague — nearly always
         true. "Alex" in Work and "Alex" in Family are two candidate identities
@@ -417,13 +418,11 @@ class EventStoreMixin:
 
         # An identity this field already established, following a merge if one
         # happened since.
-        row = self._run(
-            "SELECT * FROM pdm_entities "
-            "WHERE {user} = ? AND canonical_norm = ? AND origin_field_id = ? LIMIT 1",
-            (user, norm, field_id),
-        ).fetchone()
-        if row is not None:
-            return self._follow_merge(entity_from_row(row)).id
+        found = self._find_entity(
+            user=user, norm=norm, field_id=field_id, entity_type=entity_type
+        )
+        if found is not None:
+            return found.id
 
         # One query for what the disambiguator choice needs: which spellings a
         # sibling already holds. The previous version asked COUNT(*) and then
@@ -460,11 +459,9 @@ class EventStoreMixin:
         # Read back rather than trust our own id. Two threads naming the same
         # person in the same field compute the same identity triple, so the
         # unique index picks one and the other adopts it.
-        winner = self._run(
-            "SELECT * FROM pdm_entities "
-            "WHERE {user} = ? AND canonical_norm = ? AND origin_field_id = ? LIMIT 1",
-            (user, norm, field_id),
-        ).fetchone()
+        winner = self._find_entity(
+            user=user, norm=norm, field_id=field_id, entity_type=entity_type
+        )
         if winner is not None:
             if siblings:
                 logger.info(
@@ -472,7 +469,7 @@ class EventStoreMixin:
                     entity.canonical_name,
                     field_id,
                 )
-            return self._follow_merge(entity_from_row(winner)).id
+            return winner.id
 
         # Nothing under our field, so the conflict was not ours to adopt: a
         # thread naming the same person in a *different* field took the
@@ -485,6 +482,17 @@ class EventStoreMixin:
             entity_type=entity_type,
             canonical_name=entity.canonical_name,
         )
+
+    def _find_entity(
+        self, *, user: str, norm: str, field_id: str, entity_type: str
+    ) -> EntityRecord | None:
+        """The identity for this name, field and type, following a merge."""
+        row = self._run(
+            "SELECT * FROM pdm_entities WHERE {user} = ? AND canonical_norm = ? "
+            "AND origin_field_id = ? AND entity_type = ? LIMIT 1",
+            (user, norm, field_id, entity_type),
+        ).fetchone()
+        return None if row is None else self._follow_merge(entity_from_row(row))
 
     def _retry_after_disambiguator_clash(
         self,
@@ -525,13 +533,11 @@ class EventStoreMixin:
                 entity_insert_row(entity),
             )
             self._commit_if_idle(self._conn())
-            winner = self._run(
-                "SELECT * FROM pdm_entities "
-                "WHERE {user} = ? AND canonical_norm = ? AND origin_field_id = ? LIMIT 1",
-                (user, norm, field_id),
-            ).fetchone()
+            winner = self._find_entity(
+                user=user, norm=norm, field_id=field_id, entity_type=entity_type
+            )
             if winner is not None:
-                return self._follow_merge(entity_from_row(winner)).id
+                return winner.id
 
         raise RuntimeError(
             f"could not settle an identity for {canonical_name!r} in field "

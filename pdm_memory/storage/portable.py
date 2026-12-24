@@ -63,7 +63,7 @@ from pdm_memory.storage.portable_errors import (
 from pdm_memory.storage.schema import hash_fact_text
 
 KEY_LABEL = "PDMKEY"
-STORE_SCHEMA_VERSION = 1
+STORE_SCHEMA_VERSION = 2
 
 _STORE_FILE = "store.json"
 _DATABASE_FILE = "memory.pdmstore"
