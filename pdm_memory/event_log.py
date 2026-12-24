@@ -95,7 +95,7 @@ def _named_things(about: Any, *, position: int) -> list[tuple[str, str]]:
             )
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{where}: every name must be a non-blank string")
-        if entity_type not in ENTITY_TYPES:
+        if not isinstance(entity_type, str) or entity_type not in ENTITY_TYPES:
             raise ValueError(
                 f"{where}: entity_type must be one of {sorted(ENTITY_TYPES)}, "
                 f"got {entity_type!r}"
@@ -399,9 +399,11 @@ class EventLog:
         stays with the message that first carried them. When at least one fact
         gives ``about`` as a mapping, list or tuple, the result also has
         ``fact_entity_ids``: one list per fact, one identity per distinct
-        name, in the order given. Plain names alone leave it out. ``entity_ids`` maps a name to its identity;
-        when one name has two types in different facts, it keeps the first.
+        name, in the order given. Plain names alone leave it out.
+        ``entity_ids`` maps a name to its identity; when one name has two types
+        in different facts, it keeps the first.
         """
+        facts = list(facts)  # read more than once, so a generator must not run out
         names = [
             _named_things(fact.get("about"), position=position)
             for position, fact in enumerate(facts)
@@ -588,7 +590,7 @@ class EventLog:
         other than person raises rather than lose it.
         """
         self._require_events()
-        if entity_type not in ENTITY_TYPES:
+        if not isinstance(entity_type, str) or entity_type not in ENTITY_TYPES:
             raise ValueError(
                 f"entity_type must be one of {sorted(ENTITY_TYPES)}, got {entity_type!r}"
             )
@@ -974,7 +976,7 @@ class EventLog:
         if self._cloud_events:
             raise RuntimeError(
                 "EventLog.recall with a field works on local stores only; "
-                "a cloud store scopes its own queries on the server."
+                "the server has no route that lists who is in a field."
             )
         from pdm_memory.core.field_scoped_retrieval import FieldScopedRetrievalEngine
         from pdm_memory.core.retrieval import RetrievalEngine
@@ -1023,12 +1025,15 @@ class EventLog:
         cue_words = RetrievalEngine._cue_words(query) if query else []
         records = load(cue_words or None)
         if cue_words and len(records) < min(candidate_limit, 500):
+            # Every match stays; other facts only fill the places left over.
             by_id = {record.id: record for record in records}
             for record in load(None):
+                if len(by_id) >= candidate_limit:
+                    break
                 by_id.setdefault(record.id, record)
             records = sorted(
                 by_id.values(), key=lambda record: (record.p_magnitude, record.id), reverse=True
-            )[:candidate_limit]
+            )
 
         return engine.recall(records=records, query=query, k=k, user=self._user)
 

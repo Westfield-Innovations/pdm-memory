@@ -705,7 +705,8 @@ def _upgrade_origin_index_sqlite(conn: Any) -> None:
             )
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # SQLite may have ended it itself
+            conn.execute("ROLLBACK")
         raise
 
 
@@ -1012,8 +1013,8 @@ def _upgrade_origin_index_postgres(conn: Any) -> None:
     """The PostgreSQL twin of ``_upgrade_origin_index_sqlite``; the caller commits."""
     if _origin_index_has_type_postgres(conn):
         return
-    # Blocks other writers and other upgraders, not readers. The second opener
-    # waits here, then finds the index already right.
+    # Blocks other writers and other upgraders, not readers. Checked again
+    # under the lock, because another opener may have swapped it meanwhile.
     conn.execute("LOCK TABLE pdm_entities IN SHARE ROW EXCLUSIVE MODE")
     if not _origin_index_has_type_postgres(conn):
         conn.execute("DROP INDEX IF EXISTS idx_pdm_entities_origin")

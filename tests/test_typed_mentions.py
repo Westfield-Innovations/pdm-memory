@@ -2,6 +2,7 @@
 
 import sqlite3
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ from pdm_memory.io.backup import BackupCollection
 from pdm_memory.io.recovery_secret import new_recovery_secret
 from pdm_memory.io.restore import prepare_restore
 from pdm_memory.io.store_backup import backup_store
+from pdm_memory.storage import events
 from pdm_memory.storage.event_sync import EventSync
 from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
 from pdm_memory.storage.events import ENTITY_TYPES, EntityMentionRecord, SourceEventRecord
@@ -116,6 +118,24 @@ def test_an_old_store_gets_the_new_index(tmp_path):
         assert resolve(store, "Apple", "artifact") != apple
     finally:
         store.close()
+
+
+def test_a_failed_index_upgrade_reports_its_own_error():
+    class LostTransaction:
+        """SQLite ends the transaction itself after some errors, such as a full disk."""
+
+        in_transaction = False
+
+        def execute(self, statement):
+            if statement.startswith("PRAGMA"):
+                return SimpleNamespace(fetchall=list)
+            if statement.startswith("CREATE"):
+                raise sqlite3.OperationalError("disk is full")
+            if statement == "ROLLBACK":
+                raise sqlite3.OperationalError("no transaction is active")
+
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        events._upgrade_origin_index_sqlite(LostTransaction())
 
 
 def test_two_openers_upgrade_an_old_store_once(tmp_path):
@@ -338,6 +358,7 @@ def test_a_plain_name_and_a_list_return_the_per_fact_key_for_both(log):
 BAD_ABOUT = [
     {"name": "Acme", "entity_type": "company"},
     {"name": "Acme", "entity_type": None},
+    {"name": "Acme", "entity_type": ["place"]},
     {"entity_type": "place"},
     {"name": "  "},
     {"name": "Acme", "type": "place"},
@@ -357,6 +378,11 @@ def test_a_bad_name_is_refused_before_anything_is_written(log, store, about):
         ingest(log, facts)
     assert "secret text 99" not in str(caught.value)
     assert counts(store) == before
+
+
+def test_facts_given_as_a_generator_are_all_saved(log):
+    out = ingest(log, ({"text": text, "about": "Alex"} for text in ("fact one", "fact two")))
+    assert len(out["signature_ids"]) == 2
 
 
 def test_a_fact_on_file_from_an_earlier_event_keeps_its_main_subject(log, store):
@@ -476,12 +502,44 @@ def test_a_small_field_is_not_crowded_out_by_a_big_one(log, store):
     assert [hit.id for hit in hits] == [wanted]
 
 
-def test_recall_pages_through_a_field_larger_than_one_page(log, store):
-    for number in range(1100):
-        save_filed(log, store, f"valve reading {number} here", "small", 50)
-    save_filed(log, store, "valve elsewhere", "big", 99)
-    hits = log.recall("valve reading", k=5, field="small", candidate_limit=1050)
-    assert len(hits) == 5
+def test_recall_reads_on_when_a_whole_page_is_out_of_scope(log, store):
+    """600 unfiled facts about someone in another field: more than one page of 500."""
+    outsider = resolve(store, "Alex", field_id="big")
+    log.add_field_membership(outsider, "big")
+    with store.transaction():
+        for number in range(600):
+            memory_id = save_filed(log, store, f"valve reading {number}", "", 90)
+            store.link_signature(memory_id, primary_entity_id=outsider, user="u")
+    wanted = save_filed(log, store, "valve in the small field is stuck", "small", 60)
+    hits = log.recall("which valve is stuck", k=3, field="small", candidate_limit=20)
+    assert [hit.id for hit in hits] == [wanted]
+
+
+def test_weak_matches_stay_when_stronger_facts_fill_the_limit(log, store):
+    weak = {
+        save_filed(log, store, f"valve number {number} is stuck", "small", 40)
+        for number in range(3)
+    }
+    for number in range(30):
+        save_filed(log, store, f"lunch menu {number}", "small", 90, tags=("lunch",))
+    hits = log.recall("which valve is stuck", k=5, field="small", candidate_limit=20)
+    assert weak <= {hit.id for hit in hits}
+
+
+def test_only_the_main_subject_brings_an_unfiled_fact_into_a_field(log, store):
+    acme, riga = resolve(store, "Acme", "organization"), resolve(store, "Riga", "place")
+    log.add_field_membership(acme, "big")
+    log.add_field_membership(riga, "small")
+    out = log.ingest(
+        event=log.event(raw_reference="m:1"),
+        payload="p",
+        facts=[{"text": "Acme opened a plant in Riga", "tags": ["plant"]}],
+    )
+    (fact,) = out["signature_ids"]
+    log.mention("Riga", field_id="work", signature_id=fact, entity_type="place")
+    store.link_signature(fact, primary_entity_id=acme, user="u")
+    assert log.recall("which plant opened", field="small") == []
+    assert [hit.id for hit in log.recall("which plant opened", field="big")] == [fact]
 
 
 def test_a_question_without_usable_words_still_applies_the_field(log, store):
