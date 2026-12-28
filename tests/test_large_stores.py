@@ -66,3 +66,40 @@ def test_the_duplicate_check_uses_its_index(mem):
     for query in checks:
         plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
         assert "idx_pdm_user_fact_hash" in plan or "idx_pdm_user_idempotency" in plan
+
+
+def _fill(mem, count):
+    mem.save_many(
+        [
+            {"text": f"Note {number}", "tags": ["misc", "daily", "log"], "p_magnitude": 90}
+            for number in range(count)
+        ]
+    )
+
+
+@pytest.mark.parametrize("filters_locally", [False, True])
+def test_a_word_in_the_text_is_reached_within_the_budget(mem, filters_locally, monkeypatch):
+    monkeypatch.setattr(mem._storage, "filters_locally", filters_locally, raising=False)
+    target = mem.save("The violin is in the marina locker", tags=["storage"], p_magnitude=75)
+    _fill(mem, 60)
+    found = mem.retrieve("violin marina", budget=5)
+    assert not found.completed
+    assert target in [hit.id for hit in found.hits]
+
+
+@pytest.mark.parametrize("budget", [1, 2, 3, 7])
+def test_a_search_with_text_matches_resumes_without_gaps_or_repeats(mem, budget):
+    _fill(mem, 9)
+    for number in range(4):
+        mem.save(f"The violin was seen {number} times", tags=["storage"], p_magnitude=60)
+    mem.save("Tuned by the luthier", tags=["violin"], p_magnitude=60)
+    evaluated, token, seen = 0, None, []
+    while True:
+        page = mem.retrieve("violin", budget=budget, k=50, continuation=token)
+        evaluated += page.evaluated
+        seen += [hit.id for hit in page.hits]
+        token = page.continuation
+        if page.completed:
+            break
+    assert evaluated == 14
+    assert len(seen) == len(set(seen))

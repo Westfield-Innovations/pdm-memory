@@ -1062,9 +1062,9 @@ class Memory:
 
         # Too few tagged rows over the gate: the whole scope joins, tagged rows first.
         probe: builtins.list[SignatureRecord] = []
-        if words and phase in (None, "N", "I", "P", "L"):
+        if words and phase in (None, "N", "I", "P", "W", "L"):
             probe = list(itertools.islice(pages(words, None), LISTING_MIN))
-        listing = not words or phase in ("P", "L") or (
+        listing = not words or phase in ("P", "W", "L") or (
             phase in (None, "N", "I") and len(probe) < LISTING_MIN
         )
         routes = ([ROUTE_TAGS] if words else []) + ([ROUTE_AREA] if area else [])
@@ -1111,12 +1111,23 @@ class Memory:
             if phase != "L":
                 ids = [r.id for r in probe]
                 start = ids.index(after) + 1 if phase == "P" and after in ids else 0
-                yield from (("P", r) for r in probe[start:])
-            tagged = {r.id for r in probe}
+                if phase != "W":
+                    yield from (("P", r) for r in probe[start:])
+            seen = {r.id for r in probe}
+            # Rows that say a word of the cue come before the rest of the scope,
+            # so a small budget is not spent before it reaches them.
+            if by_text and words:
+                if phase == "L":
+                    seen.update(r.id for r in pages(None, None, words))
+                else:
+                    for rec in pages(None, after if phase == "W" else None, words):
+                        if rec.id not in seen:
+                            seen.add(rec.id)
+                            yield "W", rec
             yield from (
                 ("L", r)
                 for r in pages(None, after if phase == "L" else None)
-                if r.id not in tagged
+                if r.id not in seen
             )
 
         survivors: builtins.list[SignatureRecord] = []
@@ -2947,7 +2958,7 @@ def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]
         parsed = datetime.fromisoformat(as_of)
     except ValueError:
         parsed = None
-    if parsed is None or phase not in ("N", "I", "T", "F", "P", "L") or not last:
+    if parsed is None or phase not in ("N", "I", "T", "F", "P", "W", "L") or not last:
         raise ValueError("Not a continuation this memory wrote.")
     return parsed, phase, last
 

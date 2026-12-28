@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: a memory that says a word of the question but has no matching tag could be
+  missed when the budget ran out. Such memories are now read before the rest.
 - Saving to a large SQLite store is faster: the duplicate check uses its index
   instead of reading every active memory.
 - Fix: `apply_contrary_evidence` without `evidence_tags` failed on a cloud
