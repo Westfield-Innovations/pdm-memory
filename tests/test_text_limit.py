@@ -260,3 +260,19 @@ def test_an_unreadable_model_answer_is_not_logged(caplog):
         assert AutoSignatureGenerator(_model_client(answer)).generate("some text") is None
     assert "4471" not in caplog.text
     assert str(len(answer)) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"compressed_fact": "gate", "intent_tags": ["code-4471"], "p_magnitude": 50}',
+        '{"compressed_fact": "gate", "intent_tags": ["a", "b", "c"], "p_magnitude": "code-4471"}',
+    ],
+)
+def test_no_part_of_a_model_answer_is_logged(caplog, answer):
+    from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
+
+    with caplog.at_level("DEBUG"):
+        AutoSignatureGenerator(_model_client(answer)).generate("some text")
+    assert caplog.text
+    assert "4471" not in caplog.text

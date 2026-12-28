@@ -128,7 +128,7 @@ class AutoSignatureGenerator:
                 logger.warning("[PDM-AutoSig] Unknown LLM provider; trying OpenAI API shape")
                 return self._call_openai(prompt)
         except Exception as e:
-            logger.warning("[PDM-AutoSig] Generation failed: %s", e)
+            logger.warning("[PDM-AutoSig] Generation failed: %s", type(e).__name__)
             return None
 
     # ------------------------------------------------------------------
@@ -196,7 +196,7 @@ class AutoSignatureGenerator:
             tags = []
 
         if len(tags) < 3:
-            logger.warning("[PDM-AutoSig] LLM returned fewer than 3 tags: %s", tags)
+            logger.warning("[PDM-AutoSig] LLM returned %d tags, fewer than 3", len(tags))
 
         p_mag = float(data.get("p_magnitude", 50))
         p_mag = max(0.0, min(100.0, p_mag))
