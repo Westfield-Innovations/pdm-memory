@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: `apply_contrary_evidence` without `evidence_tags` failed on a cloud
+  store, which needs three tags. The evidence now takes its target's tags.
 - Fix: on Postgres a read left its transaction open, so opening a second
   `Memory` on the same database could hang until the first one saved or closed.
 - An event whose text an older version cut keeps that cut note: extracting it

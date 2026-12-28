@@ -38,3 +38,11 @@ def test_a_read_leaves_no_transaction_open():
         assert driver.get(memory_id, user=memory._user).p_magnitude != 11
     finally:
         memory.close()
+
+
+def test_contrary_evidence_takes_the_tags_of_its_target(mem):
+    target = mem.save("The gate code is 4411", tags=["gate", "code", "yard"])
+    result = mem.apply_contrary_evidence(target, "The gate code was changed")
+    assert set(mem.get(result.evidence_id).intent_tags) == {"gate", "code", "yard"}
+    named = mem.apply_contrary_evidence(target, "The keypad is gone", evidence_tags=["keypad"])
+    assert mem.get(named.evidence_id).intent_tags == ["keypad"]

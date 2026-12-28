@@ -1620,6 +1620,9 @@ class Memory:
                 evidence_tags=evidence_tags,
                 evidence_shape=evidence_shape,
             )
+            if not tags:
+                # About the same thing as its target; a cloud store needs tags.
+                tags = list(rec.intent_tags or []) or None
             meta = {**(meta or {}), "contrary_to": target_id}
             evidence_id = self.save(
                 text,
