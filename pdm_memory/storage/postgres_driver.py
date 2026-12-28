@@ -175,7 +175,34 @@ class PostgresDriver(BaseStorage):
                 autocommit=False,
                 row_factory=self._dict_row,
             )
+            self._end_reads(self._local.conn)
         return self._local.conn
+
+    def _end_reads(self, conn: Any) -> None:
+        """
+        Close the transaction that a read outside any other one opens.
+
+        Left open, it holds the table locks that a second ``Memory`` needs to
+        start, and keeps the server from cleaning up old rows. The rows are
+        already in the client by then, so nothing is lost.
+        """
+        idle = self._psycopg.pq.TransactionStatus.IDLE
+        execute = conn.execute
+
+        def execute_and_end(query: Any, *args: Any, **kwargs: Any) -> Any:
+            alone = (
+                conn.info.transaction_status == idle
+                and isinstance(query, str)
+                and query.lstrip()[:6].upper() == "SELECT"
+                and "FOR UPDATE" not in query
+            )
+            try:
+                return execute(query, *args, **kwargs)
+            finally:
+                if alone and not conn.closed:
+                    conn.commit()
+
+        conn.execute = execute_and_end
 
     def _commit_if_idle(self, conn: Any) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:

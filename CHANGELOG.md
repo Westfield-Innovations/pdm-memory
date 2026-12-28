@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: on Postgres a read left its transaction open, so opening a second
+  `Memory` on the same database could hang until the first one saved or closed.
 - An event whose text an older version cut keeps that cut note: extracting it
   again returns the note, and `force=True` adds the full parts beside it.
   Delete the cut note first to replace it.
