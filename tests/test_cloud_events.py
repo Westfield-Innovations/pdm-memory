@@ -218,6 +218,76 @@ class TestIngest:
             "sig-1", "westfield", user=log._user
         )
 
+    def test_typed_names_travel_with_their_types(self, log, driver):
+        self._wire(
+            driver,
+            linked=(True,),
+            mentions={
+                0: [
+                    {"mention_id": "m1", "entity_id": "ent-1"},
+                    {"mention_id": "m2", "entity_id": "ent-2"},
+                ]
+            },
+        )
+        with patch.object(log._memory, "save", side_effect=["sig-1"]):
+            out = log.ingest(
+                event=log.event("chat_message"),
+                facts=[
+                    {
+                        "text": "Acme opened a plant in Riga",
+                        "about": [
+                            {"name": "Acme", "entity_type": "organization"},
+                            {"name": "Riga", "entity_type": "place"},
+                        ],
+                    }
+                ],
+                field_id="westfield",
+            )
+
+        assert driver.attach_signature.call_args.kwargs["entities"] == [
+            {"surface_form": "Acme", "field_id": "westfield", "entity_type": "organization"},
+            {"surface_form": "Riga", "field_id": "westfield", "entity_type": "place"},
+        ]
+        assert out["fact_entity_ids"] == [["ent-1", "ent-2"]]
+        assert out["entity_ids"] == {"Acme": "ent-1", "Riga": "ent-2"}
+
+    def test_an_unanswered_name_is_none(self, log, driver):
+        self._wire(
+            driver,
+            linked=(True,),
+            mentions={0: [{"mention_id": "m1", "entity_id": "ent-1"}]},
+        )
+        with patch.object(log._memory, "save", side_effect=["sig-1"]):
+            out = log.ingest(
+                event=log.event("chat_message"),
+                facts=[{"text": "A and B", "about": [{"name": "A"}, {"name": "B"}]}],
+                field_id="westfield",
+            )
+        assert out["fact_entity_ids"] == [["ent-1", None]]
+        assert out["entity_ids"] == {"A": "ent-1"}
+
+    def test_a_bad_type_is_refused_before_any_request(self, log, driver):
+        self._wire(driver)
+        with pytest.raises(ValueError, match=r"facts\[1\]"):
+            log.ingest(
+                event=log.event("chat_message"),
+                facts=[
+                    {"text": "fine"},
+                    {"text": "bad", "about": {"name": "Acme", "entity_type": "company"}},
+                ],
+                field_id="westfield",
+            )
+        driver.save_source_event.assert_not_called()
+        driver.attach_signature.assert_not_called()
+
+
+class TestRecallInField:
+    def test_a_cloud_store_refuses_it_before_anything_is_read(self, log, driver):
+        driver.list_for_field = MagicMock()
+        with pytest.raises(RuntimeError, match="local stores only"):
+            log.recall("valve", field="westfield")
+        driver.list_for_field.assert_not_called()
+
 
 class TestExtractSignatures:
     def test_delegates_and_reads_the_records_back(self, log, driver):

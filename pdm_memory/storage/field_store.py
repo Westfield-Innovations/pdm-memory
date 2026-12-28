@@ -18,14 +18,17 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from pdm_memory.core.signature import SignatureRecord
     from pdm_memory.models import Trajectory
 
 from pdm_memory.storage.event_hash import normalize_instant
 from pdm_memory.storage.events import utc_now
+from pdm_memory.storage.schema import mapping_to_record, tag_words
 from pdm_memory.storage.fields import (
     DISCOUNTED_STATES,
     LIVE_STATES,
@@ -371,6 +374,67 @@ class FieldStore:
                     here.add(row["signature_id"])
 
         return here, set(signature_ids) - filed_anywhere
+
+    def list_for_field(
+        self,
+        field_id: str,
+        at: datetime | str | None = None,
+        *,
+        user: str = "default",
+        limit: int = 500,
+        min_pressure: float = 0.0,
+        tag_any: Sequence[str] | None = None,
+        cursor_id: str | None = None,
+    ) -> list[SignatureRecord]:
+        """
+        One page of facts filed in *field_id* at *at*, or filed nowhere.
+
+        Same filters and order as ``list`` (not deleted, ``min_pressure``,
+        ``tag_any``, newest-strongest first, keyset by ``(p_magnitude, id)``),
+        with the field applied in the query. A caller that loads a page and
+        filters afterwards loses the field's facts when other fields hold the
+        strongest ones.
+
+        This only leaves out facts filed in some other field. Whether a fact
+        filed here is visible to the asker is still ``scope``'s call, so
+        callers run the page through it.
+        """
+        if limit <= 0:
+            return []
+        moment = self._instant(at)
+        live = "m.valid_from <= ? AND (m.valid_to IS NULL OR m.valid_to >= ?)"
+        where = ["s.{user} = ?", "s.p_magnitude >= ?", "s.is_deleted = 0"]
+        params: list[Any] = [user, min_pressure]
+        tags = tag_words(tag_any)[:32]
+        if tags:
+            where.append(
+                "s.id IN (SELECT pressure_id FROM pdm_tags WHERE {user} = ? "
+                f"AND word IN ({', '.join('?' * len(tags))}))"
+            )
+            params.extend([user, *tags])
+        if cursor_id:
+            cursor = self._run(
+                "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND {user} = ?",
+                (cursor_id, user),
+            ).fetchone()
+            if cursor is not None:
+                p_cursor = float(cursor["p_magnitude"])
+                where.append("(s.p_magnitude < ? OR (s.p_magnitude = ? AND s.id < ?))")
+                params.extend([p_cursor, p_cursor, cursor_id])
+        where.append(
+            "(EXISTS (SELECT 1 FROM pdm_signature_field_memberships m "
+            "WHERE m.{user} = s.{user} AND m.signature_id = s.id "
+            f"AND m.field_id = ? AND {live}) "
+            "OR NOT EXISTS (SELECT 1 FROM pdm_signature_field_memberships m "
+            f"WHERE m.{{user}} = s.{{user}} AND m.signature_id = s.id AND {live}))"
+        )
+        params.extend([normalize_field_id(field_id), moment, moment, moment, moment])
+        rows = self._run(
+            f"SELECT s.* FROM pdm_signatures s WHERE {' AND '.join(where)} "
+            "ORDER BY s.p_magnitude DESC, s.id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        return [mapping_to_record(row) for row in rows]
 
     def end_field_membership(
         self,

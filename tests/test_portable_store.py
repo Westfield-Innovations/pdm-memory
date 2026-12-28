@@ -48,9 +48,13 @@ from pdm_memory.storage.portable_errors import (
 
 KEY = "PDMKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RS4S"
 
+THIS_VERSION = portable.STORE_SCHEMA_VERSION
+NEXT_VERSION = THIS_VERSION + 1
+
 # SHA-256 of the schema of a new store, by STORE_SCHEMA_VERSION.
 SCHEMA_FINGERPRINTS = {
-    1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb"
+    1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb",
+    2: "0c68193df22a49da34ef6ead4df0620f2a75da0d726b72bf5dffb97dbfafd925",
 }
 
 
@@ -616,38 +620,75 @@ def schema_version(folder):
     return int(version)
 
 
+def test_a_version_1_store_is_copied_and_gets_types_in_its_identity_index(store_folder):
+    with open_store(store_folder, KEY) as store:
+        save_one(store, "from version 1")
+        person = store.driver.resolve_or_create_entity(user="home", surface_form="Acme")
+    connection = portable.open_connection(
+        store_folder / "memory.pdmstore",
+        portable.derive_database_key(KEY, read_store_id(store_folder)),
+        mode="rw",
+    )
+    connection.execute("DROP INDEX idx_pdm_entities_origin")
+    connection.execute(
+        "CREATE UNIQUE INDEX idx_pdm_entities_origin"
+        " ON pdm_entities (user, canonical_norm, origin_field_id)"
+    )
+    connection.execute(
+        "UPDATE pdm_store_meta SET value = '1' WHERE name = 'schema_version'"
+    )
+    connection.commit()
+    connection.close()
+
+    with open_store(store_folder, KEY) as store:
+        assert texts(store) == ["from version 1"]
+        kept = store.driver.resolve_or_create_entity(user="home", surface_form="Acme")
+        organization = store.driver.resolve_or_create_entity(
+            user="home", surface_form="Acme", entity_type="organization"
+        )
+    assert kept == person != organization
+    assert schema_version(store_folder) == 2
+    assert (store_folder / "memory.before-1.pdmstore").exists()
+
+
 def test_an_update_keeps_a_copy_first(store_folder, tmp_path, monkeypatch):
     with open_store(store_folder, KEY) as store:
         save_one(store, "from before the update")
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     with open_store(store_folder, KEY) as store:
         assert open_elsewhere(store_folder) == "store_in_use"
         assert texts(store) == ["from before the update"]
     assert sorted(os.listdir(store_folder)) == [
-        "memory.before-1.pdmstore",
+        f"memory.before-{THIS_VERSION}.pdmstore",
         "memory.pdmstore",
         "store.json",
     ]
-    assert schema_version(store_folder) == 2
+    assert schema_version(store_folder) == NEXT_VERSION
 
     old = tmp_path / "old"
     old.mkdir()
     shutil.copyfile(store_folder / "store.json", old / "store.json")
-    shutil.copyfile(store_folder / "memory.before-1.pdmstore", old / "memory.pdmstore")
-    assert schema_version(old) == 1
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    shutil.copyfile(
+        store_folder / f"memory.before-{THIS_VERSION}.pdmstore", old / "memory.pdmstore"
+    )
+    assert schema_version(old) == THIS_VERSION
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", THIS_VERSION)
     with open_store(old, KEY) as store:
         assert texts(store) == ["from before the update"]
 
 
 def test_an_existing_copy_is_kept(store_folder, monkeypatch):
-    (store_folder / "memory.before-1.pdmstore").write_bytes(b"an earlier copy")
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    (store_folder / f"memory.before-{THIS_VERSION}.pdmstore").write_bytes(
+        b"an earlier copy"
+    )
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     open_store(store_folder, KEY).close()
     assert (
-        store_folder / "memory.before-1.pdmstore"
+        store_folder / f"memory.before-{THIS_VERSION}.pdmstore"
     ).read_bytes() == b"an earlier copy"
-    assert (store_folder / "memory.before-1.open-0.pdmstore").stat().st_size > 1000
+    assert (
+        store_folder / f"memory.before-{THIS_VERSION}.open-0.pdmstore"
+    ).stat().st_size > 1000
 
 
 def test_an_update_after_a_failed_one_copies_the_current_memory(
@@ -660,23 +701,23 @@ def test_an_update_after_a_failed_one_copies_the_current_memory(
         raise portable.sqlcipher().OperationalError("the update failed")
 
     real = portable.PortableSQLiteDriver
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     monkeypatch.setattr(portable, "PortableSQLiteDriver", fail)
     with pytest.raises(NotSavedError):
         open_store(store_folder, KEY)
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", THIS_VERSION)
     monkeypatch.setattr(portable, "PortableSQLiteDriver", real)
     with open_store(store_folder, KEY) as store:
         save_one(store, "written after the failed update")
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     open_store(store_folder, KEY).close()
 
-    (copy,) = store_folder.glob("memory.before-1.open-*.pdmstore")
+    (copy,) = store_folder.glob(f"memory.before-{THIS_VERSION}.open-*.pdmstore")
     old = tmp_path / "old"
     old.mkdir()
     shutil.copyfile(store_folder / "store.json", old / "store.json")
     shutil.copyfile(copy, old / "memory.pdmstore")
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 1)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", THIS_VERSION)
     with open_store(old, KEY) as store:
         assert sorted(texts(store)) == ["old", "written after the failed update"]
 
@@ -687,7 +728,7 @@ def test_no_room_for_the_copy_means_no_update(store_folder, monkeypatch):
             out.write(b"half")
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     monkeypatch.setattr(shutil, "copyfile", full)
     before = contents(store_folder)
     with pytest.raises(DiskFullError):
@@ -708,11 +749,11 @@ def test_an_opening_during_an_update_stops_the_update(store_folder, monkeypatch)
         connection.commit()
         connection.close()
 
-    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(portable, "STORE_SCHEMA_VERSION", NEXT_VERSION)
     monkeypatch.setattr(portable, "_keep_a_copy", opened_meanwhile)
     with pytest.raises(StoreInUseError):
         open_store(store_folder, KEY)
-    assert schema_version(store_folder) == 1
+    assert schema_version(store_folder) == THIS_VERSION
 
 
 def test_closing_the_memory_of_a_block_does_not_close_the_store(store):

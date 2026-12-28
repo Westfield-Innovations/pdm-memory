@@ -336,7 +336,7 @@ def _unique_keys(record_type: str, data: dict[str, Any]) -> list[tuple[str, ...]
         name = normalize_surface(data["canonical_name"])
         return [
             ("disambiguator", name, data["disambiguator"]),
-            ("origin", name, data["origin_field_id"]),
+            ("origin", name, data["origin_field_id"], data["entity_type"]),
         ]
     if record_type == "mention":
         return [("mention", data["source_event_id"], data["signature_id"], data["surface_form"])]

@@ -153,6 +153,7 @@ _READS = frozenset(
         "list",
         "list_drawers",
         "list_entities",
+        "list_for_field",
         "list_source_events",
         "members_of",
         "memberships_of",

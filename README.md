@@ -446,6 +446,51 @@ page = mem.current_state("westfield", cursor=state.entities_next_cursor, envelop
   unfiltered mode, and permission resolves against now — a revoked grant does
   not reopen last year.
 
+### Naming what a fact is about
+
+A fact can name several things, each with a type. `about` takes a name, a
+`{"name", "entity_type"}` mapping, or a list of either:
+
+```python
+from pdm_memory import Memory
+from pdm_memory.event_log import EventLog
+from pdm_memory.storage.eventful_sqlite import EventfulSQLiteDriver
+
+log = EventLog(Memory(user="alice", storage=EventfulSQLiteDriver("./events.db")))
+out = log.ingest(
+    event=log.event(raw_reference="msg:1"),
+    payload="Acme opened a plant in Riga",
+    field_id="work",
+    facts=[{
+        "text": "Acme opened a plant in Riga",
+        "about": [
+            {"name": "Acme", "entity_type": "organization"},
+            {"name": "Riga", "entity_type": "place"},
+        ],
+    }],
+)
+out["fact_entity_ids"]   # [[acme_id, riga_id]], one list per fact
+```
+
+- The types are `person`, `organization`, `project`, `place`, `artifact` and
+  `other`. A name with no type is a person.
+- The first name is the fact's main subject: `log.about(entity_id)` finds the
+  fact under it. The others are recorded as mentions of the same fact.
+- `fact_entity_ids` is in the result only when some fact gives `about` as a
+  mapping or a list. It has one list per fact, one identity per distinct name,
+  in the order given. In a cloud store an entry is `None` when the server did
+  not resolve that name.
+- The type is part of the identity: "Apple" the organization and "Apple" the
+  artifact are two entities. One fact cannot hold one name with two types; a
+  bad `about` raises `ValueError` before anything is written.
+- If two identities turn out to be one thing, join them with
+  `log.merge(new_id, old_id)`.
+- `EventLog.recall(query, field=...)` works on local stores. The field is
+  applied before the candidate limit, so a small field is not crowded out by
+  stronger facts filed in other fields.
+- The cloud server accepts the type, but still treats one name in one field as
+  one thing, so two types stay apart only in local stores for now.
+
 ### Relationships
 
 `EventLog.link(...)` records that two entities stood in some relation; the
