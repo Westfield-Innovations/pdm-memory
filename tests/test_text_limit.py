@@ -250,3 +250,13 @@ def test_text_over_the_model_limit_is_refused_before_the_call():
     client.chat.completions.create.assert_not_called()
     AutoSignatureGenerator(client).generate(" " + "n" * 2000 + " ")
     client.chat.completions.create.assert_called_once()
+
+
+def test_an_unreadable_model_answer_is_not_logged(caplog):
+    from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
+
+    answer = "The gate code is 4471"
+    with caplog.at_level("DEBUG"):
+        assert AutoSignatureGenerator(_model_client(answer)).generate("some text") is None
+    assert "4471" not in caplog.text
+    assert str(len(answer)) in caplog.text

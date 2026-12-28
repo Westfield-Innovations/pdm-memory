@@ -174,7 +174,7 @@ class AutoSignatureGenerator:
             import re
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             if not match:
-                logger.warning("[PDM-AutoSig] Could not parse JSON from: %s", raw[:200])
+                logger.warning("[PDM-AutoSig] No JSON in the %d-character answer", len(raw))
                 return None
             try:
                 data = json.loads(match.group(0))

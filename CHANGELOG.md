@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: a model answer that is not JSON is no longer written to the log; only its
+  length is.
 - Fix: with an LLM client, only the first 2,000 characters of a text reached
   the model, and the result was saved as if it covered the whole text. A longer
   text is now refused with `TextTooLong` before the model is called; in row or
