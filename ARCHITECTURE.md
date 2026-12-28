@@ -1,30 +1,30 @@
-# Архітектура PDM (Personal Data Memory) SDK
+# PDM (Personal Data Memory) SDK Architecture
 
-Цей документ надає детальний і вичерпний опис архітектури, математичного апарату, внутрішньої структури компонентів та потоків даних у **PDM (Personal Data Memory) SDK**. 
-
----
-
-## 1. Концептуальний огляд
-
-Стандартні підходи до побудови RAG (Retrieval-Augmented Generation) систем зазвичай покладаються на векторні бази даних, які шукають інформацію на основі семантичної близькості слів (косинусної подібності ембедингів). Такий підхід має значні недоліки: він дорогий, обчислювально складний і знаходить інформацію, яка відповідає **словам, а не значенню чи важливості**.
-
-**PDM вирішує цю проблему за допомогою динамічного моделювання людської пам'яті (Pressure-Driven Memory).** Замість сирого тексту PDM зберігає стислі факти у вигляді сигнатур із асоційованими метаданими, тегами та динамічним показником «тиску» (pressure).
-
-### Ключові принципи PDM:
-1. **Тиск пам'яті (Memory Pressure):** Кожен спогад має початкову величину тиску ($p\_magnitude$). Спогади, які використовуються частіше, підсилюються, підвищуючи свій тиск. Спогади, що не використовуються, з часом затухають (decay).
-2. **Пошук із регулюванням порогу (Threshold-Adjustment Search - TAS):** Замість простого пошуку найближчих векторів, PDM динамічно знижує поріг тиску для пошуку в умовах невизначеності запиту, а потім ранжує спогади за допомогою «резонансного скорингу» (coupling score), який враховує перетин тегів, домен, режим контексту та поточний тиск.
-3. **Обчислення згасання «на льоту» (On-Read Decay):** Згасання тиску обчислюється в момент виконання запиту. Це дозволяє уникнути необхідності в постійних фонових планувальниках завдань (таких як Celery або Redis Queue), забезпечуючи роботу системи без зайвої інфраструктури.
-4. **Коефіцієнт валідації (Validation Coefficient - $V$):** Зворотний зв'язок щодо корисності спогаду згладжується за методом Лапласа, що дозволяє спогадам, які довели свою корисність у передбаченнях LLM, затухати повільніше.
+This document describes in detail the architecture, the math, the internal structure of the components and the data flows of the **PDM (Personal Data Memory) SDK**.
 
 ---
 
-## 2. Загальна архітектура системи
+## 1. Conceptual overview
 
-Нижче наведено високорівневу діаграму взаємодії компонентів PDM SDK:
+Standard approaches to building RAG (Retrieval-Augmented Generation) systems usually rely on vector databases, which look for information by the semantic closeness of words (cosine similarity of embeddings). This approach has significant drawbacks: it is expensive, computationally heavy, and finds information that matches **the words, not the meaning or the importance**.
+
+**PDM solves this problem by dynamically modelling human memory (Pressure-Driven Memory).** Instead of raw text, PDM stores compressed facts as signatures with associated metadata, tags and a dynamic "pressure" value.
+
+### Key principles of PDM:
+1. **Memory Pressure:** Every memory has an initial pressure ($p\_magnitude$). Memories that are used more often are reinforced, which raises their pressure. Memories that are not used decay over time.
+2. **Threshold-Adjustment Search (TAS):** Instead of a simple nearest-vector search, PDM dynamically lowers the pressure threshold when the query is uncertain, and then ranks memories with a "resonance" score (coupling score) that takes into account tag overlap, domain, context regime and current pressure.
+3. **On-Read Decay:** Pressure decay is computed at the moment of the query. This removes the need for always-on background task schedulers (such as Celery or Redis Queue), so the system runs without extra infrastructure.
+4. **Validation Coefficient ($V$):** Feedback on how useful a memory was is smoothed with Laplace's method, so memories that have proved useful in LLM predictions decay more slowly.
+
+---
+
+## 2. Overall system architecture
+
+Below is a high-level diagram of how the PDM SDK components interact:
 
 ```
                   ┌────────────────────────────────────────┐
-                  │          Клієнтський Додаток           │
+                  │           Client Application           │
                   └───────────────────┬────────────────────┘
                                       │
                                       ▼
@@ -39,7 +39,7 @@
 │ LLM Auto-Sig │             │  Engine (TAS)  │               │   (BaseStorage)   │
 └──────┬───────┘             └────────┬───────┘               └─────────┬─────────┘
        │                              │                                 │
-       │ (OpenAI/Anthropic)           │ (Математика PDM)         ┌──────┴──────┐
+       │ (OpenAI/Anthropic)           │ (PDM math)               ┌──────┴──────┐
        ▼                              ▼                          ▼             ▼
 ┌──────────────┐             ┌────────────────┐           ┌─────────────┐┌─────────────┐
 │ LLM Adapters │             │  Core Math &   │           │SQLite Driver││Cloud Driver │
@@ -54,184 +54,175 @@
                                                               └─────────────────┘
 ```
 
-### Опис ключових модулів:
+### Key modules:
 
-1. **`pdm_memory.Memory` (Точка входу):** Фасадний клас, з яким безпосередньо взаємодіє розробник. Він інкапсулює роботу зі сховищем, двигуном пошуку, синхронізацією та імпортом даних.
-2. **`pdm_memory.storage.base.BaseStorage`:** Абстрактний інтерфейс, який описує контракт для будь-якого сховища PDM-сигнатур. Завдяки цьому Memory не знає деталей реалізації драйверів.
-3. **`pdm_memory.storage.sqlite_driver.SQLiteDriver`:** Локальний thread-safe драйвер, що працює з SQLite. Забезпечує збереження даних у файл `.db` та підтримує режим максимальної приватності (зберігання лише хешів SHA-256 замість сирого тексту).
-4. **`pdm_memory.storage.cloud_driver.CloudDriver`:** HTTP-драйвер до **AZUS Companion API** (`https://api.azus.ai` за замовчуванням). Покриває той самий `BaseStorage`-контракт, що SQLite/Postgres: single-row `ingest` / get / patch, soft-delete (`is_deleted`) і hard `DELETE`, keyset-list (`GET /pdm/signatures`), batch create/get/update (chunk 100), lookup за `idempotency_key` і content-hash (`by-hash`), `ping`. JWT з автоматичним refresh на 401. Batch-маршрути fail-fast (немає silent sequential fallback), непідтримувані PATCH-поля (напр. client-side `effective_spike`) відсікаються перед запитом.
-5. **`pdm_memory.core.retrieval.RetrievalEngine`:** Реалізація алгоритму **TAS (Threshold-Adjustment Search)**. Працює виключно в оперативній пам'яті з масивами об'єктів `SignatureRecord`, що робить його незалежним від конкретної бази даних.
-6. **`pdm_memory.core.math`:** Набір чистих математичних функцій (без залежностей від Django, SQLAlchemy чи Celery), які обчислюють згасання, коефіцієнт валідації, тиск та часову геометрію.
-7. **`pdm_memory.sync.MemorySync`:** Утиліта для двосторонньої синхронізації між локальною базою даних SQLite та хмарою AZUS Cloud з автоматичним вирішенням конфліктів на основі величини тиску.
-8. **`pdm_memory.ingest`:** Модуль для пакетного завантаження даних із CSV чи списків словників з можливістю автоматичного стиснення фактів та генерації тегів за допомогою мовних моделей.
-9. **`pdm_memory.consequence.ConsequenceLedger`:** Журнал наслідків за AZUS Consequence and Learning Specification V1. Очікування записується до дії, спостереження приходять окремо, `evaluate` дає по кожному критерію MATCH / MISS / UNRESOLVED / CONFLICT, а навчання виходить лише пропозицією з квитанціями контролера власника. Це окремий SQLite-файл з append-only історією в hash-ланцюжку, як у `GuardedEffects`; у PDM-сховище він нічого не пише і не викликає `reinforce` / `penalize`. Горизонт може чекати на подію (`EventCondition`); пропозиції спостереження зважують уникнутий наслідок проти ціни, затримки й збурення на основі власника; `significance` показує пріоритет, стійкість, охоплення й дозвіл на переривання; власник може відкликати очікування або застосоване оновлення. `GuardedEffects`, `ConsequenceLedger` і goal-loop store працюють і в Postgres через спільний `pdm_memory/_ledger/db.py`: той самий SQL, один записувач на тип журналу (advisory lock), append-only тригери, durable commit. Третій бекенд — хмарний: `CloudLedgers` шле ті самі виклики журналів на host (`pdm_memory/cloud_ledgers`), який тримає SQL-журнал і серверний годинник, а `GuardedEffects`, `ConsequenceLedger` і `CloudJobStore` лишаються тонкими клієнтами.
+1. **`pdm_memory.Memory` (entry point):** The facade class the developer works with directly. It encapsulates the storage, the retrieval engine, synchronization and data import.
+2. **`pdm_memory.storage.base.BaseStorage`:** An abstract interface that describes the contract for any store of PDM signatures. Because of it, Memory does not know the implementation details of the drivers.
+3. **`pdm_memory.storage.sqlite_driver.SQLiteDriver`:** A local thread-safe driver that works with SQLite. It stores data in a `.db` file and supports a maximum-privacy mode (only SHA-256 hashes are stored instead of the raw text).
+4. **`pdm_memory.storage.cloud_driver.CloudDriver`:** An HTTP driver for the **AZUS Companion API** (`https://api.azus.ai` by default). It covers the same `BaseStorage` contract as SQLite/Postgres: single-row `ingest` / get / patch, soft delete (`is_deleted`) and hard `DELETE`, keyset list (`GET /pdm/signatures`), batch create/get/update (chunks of 100), lookup by `idempotency_key` and by content hash (`by-hash`), and `ping`. JWT with automatic refresh on 401. Batch routes fail fast (there is no silent sequential fallback), and unsupported PATCH fields (e.g. a client-side `effective_spike`) are dropped before the request.
+5. **`pdm_memory.core.retrieval.RetrievalEngine`:** The implementation of the **TAS (Threshold-Adjustment Search)** algorithm. It works purely in memory on arrays of `SignatureRecord` objects, which makes it independent of any particular database.
+6. **`pdm_memory.core.math`:** A set of pure math functions (with no dependency on Django, SQLAlchemy or Celery) that compute decay, the validation coefficient, pressure and temporal geometry.
+7. **`pdm_memory.sync.MemorySync`:** A utility for two-way synchronization between the local SQLite database and AZUS Cloud, with automatic conflict resolution based on pressure.
+8. **`pdm_memory.ingest`:** A module for batch loading of data from CSV or lists of dictionaries, with optional automatic fact compression and tag generation by language models.
+9. **`pdm_memory.consequence.ConsequenceLedger`:** A ledger of consequences that follows the AZUS Consequence and Learning Specification V1. An expectation is recorded before the action, observations arrive separately, `evaluate` gives MATCH / MISS / UNRESOLVED / CONFLICT for each criterion, and learning comes out only as a proposal with receipts from the owner's controller. It is a separate SQLite file with an append-only, hash-chained history, as in `GuardedEffects`; it writes nothing to the PDM store and does not call `reinforce` / `penalize`. A horizon can wait for an event (`EventCondition`); observation proposals weigh the avoided consequence against cost, delay and disturbance on the owner's basis; `significance` shows priority, persistence, reach and permission to interrupt; the owner can revoke an expectation or an applied update. `GuardedEffects`, `ConsequenceLedger` and the goal-loop store also work in Postgres through the shared `pdm_memory/_ledger/db.py`: the same SQL, one writer per ledger type (advisory lock), append-only triggers, durable commit. The third backend is the cloud: `CloudLedgers` sends the same ledger calls to a host (`pdm_memory/cloud_ledgers`), which holds the SQL ledger and the server clock, while `GuardedEffects`, `ConsequenceLedger` and `CloudJobStore` remain thin clients.
 
 ---
 
-## 3. Математичний апарат PDM
+## 3. The math of PDM
 
-Математичні формули є ядром PDM SDK і реалізовані у модулі `pdm_memory/core/math.py`.
+The math formulas are the core of the PDM SDK and are implemented in the `pdm_memory/core/math.py` module.
 
-### 3.1. Ефективний сплеск тиску (Effective Spike)
+### 3.1. Effective Spike
 
-При додаванні спогаду обчислюється його початковий ефективний сплеск тиску ($effective\_spike$). Він відображає початкову значущість спогаду з урахуванням часу його життя та привілею фази:
+When a memory is added, its initial effective pressure spike ($effective\_spike$) is computed. It reflects the initial significance of the memory, taking into account its lifetime and phase privilege:
 
 $$\text{effective\_spike} = \min\left(100, \max\left(0, P_{\text{magnitude}} \times \frac{t_{\text{persistence}}}{30} \times \text{phase\_privilege}\right)\right)$$
 
-Де:
-*   $P_{\text{magnitude}}$ — базовий тиск спогаду (0–100).
-*   $t_{\text{persistence}}$ — період гарантованого збереження спогаду в днях (протягом якого він не затухає).
-*   $\text{phase\_privilege}$ — коефіцієнт вкладеності або пріоритету контексту (зазвичай 1.0).
+Where:
+*   $P_{\text{magnitude}}$ — the base pressure of the memory (0–100).
+*   $t_{\text{persistence}}$ — the guaranteed retention period of the memory in days (during which it does not decay).
+*   $\text{phase\_privilege}$ — the nesting or priority coefficient of the context (usually 1.0).
 
 ---
 
-### 3.2. Експоненційне згасання (Exponential Decay Factor)
+### 3.2. Exponential Decay Factor
 
-Якщо спогад не запитується, його динамічний тиск зменшується. Коефіцієнт згасання ($decay\_factor$) обчислюється на основі часу, що минув з моменту останнього зчитування:
+If a memory is not requested, its dynamic pressure decreases. The decay factor ($decay\_factor$) is computed from the time that has passed since the last read:
 
 $$\text{decay\_factor} = 1 - e^{-\lambda \times t}$$
 
-Де $\lambda$ — константа швидкості згасання, що залежить від періоду напіврозпаду для конкретного домену знань:
+Where $\lambda$ is the decay rate constant, which depends on the half-life of the particular knowledge domain:
 
 $$\lambda = \frac{\ln(2)}{T_{1/2}}$$
 
-$t$ — кількість днів (включаючи дробову частину), що минули з моменту останнього підсилення або створення спогаду.
+$t$ is the number of days (including the fractional part) since the memory was last reinforced or created.
 
-#### Періоди напіврозпаду за доменами ($T_{1/2}$):
-PDM класифікує знання на різні домени, кожен з яких має свій життєвий цикл:
+#### Half-lives by domain ($T_{1/2}$):
+PDM classifies knowledge into domains, each with its own life cycle:
 
-| Домен знань (`domain`) | Період напіврозпаду ($T_{1/2}$) | Опис / Приклад |
+| Knowledge domain (`domain`) | Half-life ($T_{1/2}$) | Description / Example |
 | :--- | :--- | :--- |
-| `market_signal` | 1.0 день | Ринкові дані, новини швидкого реагування |
-| `warning` | 3.0 дні | Попередження про ризики або помилки |
-| `reminder` | 7.0 днів | Нагадування про задачі, дедлайни |
-| `pattern` | 14.0 днів | Аналогії, історичні закономірності |
-| `insight` | 30.0 днів | Загальні інсайти, висновки |
-| `structural` | 90.0 днів | Структурні моделі, архітектурні патерни |
-| `core_fact` | 365.0 днів | Загальні фундаментальні правила, факти |
+| `market_signal` | 1.0 day | Market data, fast-moving news |
+| `warning` | 3.0 days | Warnings about risks or errors |
+| `reminder` | 7.0 days | Reminders about tasks, deadlines |
+| `pattern` | 14.0 days | Analogies, historical patterns |
+| `insight` | 30.0 days | General insights, conclusions |
+| `structural` | 90.0 days | Structural models, architectural patterns |
+| `core_fact` | 365.0 days | General fundamental rules, facts |
 
-#### Періоди напіврозпаду за формою пам'яті (`memory_shape`):
+#### Half-lives by memory shape (`memory_shape`):
 
-Ортогональна вісь до `domain`. Якщо в `metadata["memory_shape"]` задано shape, він **перекриває** доменний $T_{1/2}$:
+An axis orthogonal to `domain`. If `metadata["memory_shape"]` sets a shape, it **overrides** the domain's $T_{1/2}$:
 
-| Shape | $T_{1/2}$ | Приклад |
+| Shape | $T_{1/2}$ | Example |
 | :--- | :--- | :--- |
-| `ephemeral` | 2 години | «user is busy» |
-| `behavioral` | 90 днів | «user writes code in Python» |
-| `structural` | $\infty$ (без згасання) | «user was born in Kyiv» |
+| `ephemeral` | 2 hours | "user is busy" |
+| `behavioral` | 90 days | "user writes code in Python" |
+| `structural` | $\infty$ (no decay) | "user was born in Kyiv" |
 
 API: `mem.save(..., shape="ephemeral")`, live snapshot `mem.decay_at(memory_id)`, contrary evidence `mem.apply_contrary_evidence(target, evidence)`.
 
 ---
 
-### 3.3. Коефіцієнт валідації (Validation Coefficient)
+### 3.3. Validation Coefficient
 
-Показник надійності спогаду $V$ базується на історії його успішного застосування (корисність передбачень у минулому). Для уникнення ділення на нуль та пом'якшення оцінки на малих вибірках використовується **згладжування Лапласа (Laplace Smoothing)**:
+The reliability of a memory, $V$, is based on the history of its successful use (how useful its past predictions were). To avoid division by zero and to soften the estimate on small samples, **Laplace smoothing** is used:
 
 $$V = \frac{\text{correct} + 1}{\text{total} + 2}$$
 
-Де:
-*   $\text{correct}$ — кількість випадків, коли спогад допоміг надати правильну відповідь.
-*   $\text{total}$ — загальна кількість використань спогаду для валідації.
-*   Діапазон значення $V$: від $0.333333$ (якщо історія відсутня) до $1.0$ (при великій кількості виключно успішних застосувань).
+Where:
+*   $\text{correct}$ — the number of times the memory helped give a correct answer.
+*   $\text{total}$ — the total number of uses of the memory for validation.
+*   Range of $V$: $0.5$ if there is no history; it approaches $1.0$ as correct uses add up and $0$ as wrong ones do.
 
 ---
 
-### 3.4. Вага наміру (Intent Weight)
+### 3.4. Intent Weight
 
-Обчислює семантичний збіг між тегами сигнатури та словами в запиті користувача. Базова вага становить $0.8$, а решта $0.2$ нараховується пропорційно перетину тегів із токенами запиту:
+Computes the semantic match between the tags of a signature and the words of the user's query. The base weight is $0.8$, and the remaining $0.2$ is added in proportion to the overlap of the tags with the query tokens:
 
 $$\text{intent\_weight} = 0.8 + 0.2 \times \frac{\text{matches}}{\text{len}(\text{intent\_tags})}$$
 
-Де $\text{matches}$ — кількість тегів спогаду, які містяться в нормалізованому текстовому запиті. Якщо запит відсутній, значення за замовчуванням дорівнює $1.0$.
+Where $\text{matches}$ is the number of the memory's tags found in the normalized query text. If there is no query, the default value is $1.0$.
 
 ---
 
-### 3.5. Розрахунок ефективного тиску ($P_{effective}$)
+### 3.5. Computing the effective pressure ($P_{effective}$)
 
-Вага спогаду (PDM v1.9, зміна 2), яку читає кожен поріг:
+The weight of a memory (PDM v1.9, change 2), which every threshold reads:
 
 $$P_{\text{effective}} = P_{\text{magnitude}} \times V \times 0.5^{t / T_{1/2}}$$
 
-Де:
-*   $P_{\text{magnitude}}$ — тиск, записаний один раз, під час збереження. Більше його ніщо не змінює.
-*   $V$ — коефіцієнт валідації. Множиться один раз, а не підноситься до степеня днів.
-*   $t$ — дні від пізнішого з `created_at` і `last_retrieved`. У межах grace `t_persistence` згасання немає.
+Where:
+*   $P_{\text{magnitude}}$ — the pressure, written once, at save time. Nothing changes it afterwards.
+*   $V$ — the validation coefficient. It is multiplied in once, not raised to the power of the days.
+*   $t$ — the days since the later of `created_at` and `last_retrieved`. Within the `t_persistence` grace period there is no decay.
 
-Шкала всередині SDK — 0–100. Спека пише пороги як частку повного тиску: 30 = 0.3, 10 = 0.1.
+The scale inside the SDK is 0–100. The spec writes thresholds as a fraction of full pressure: 30 = 0.3, 10 = 0.1.
 
-$\text{intent\_weight}$, $\text{quality}$ і $\text{comparator}$ не входять у вагу. Вони діють лише після порога, у match score (`calculate_p_effective`).
+$\text{intent\_weight}$, $\text{quality}$ and $\text{comparator}$ are not part of the weight. They act only after the threshold, in the match score (`calculate_p_effective`).
 
-**Три числа — три писарі.**
-*   P пише лише `save`.
-*   Лічильники V пише лише validate: `reinforce` (правильно), `penalize` і contrary evidence (хибно), `validate_claim` і `settle_due_claims` (вердикт claim).
-*   Годинник (`last_retrieved`, `retrieval_count`) пише лише `touch`.
+**Three numbers, three writers.**
+*   P is written only by `save`.
+*   The V counters are written only by validate: `reinforce` (correct), `penalize` and contrary evidence (wrong), `validate_claim` and `settle_due_claims` (the verdict of a claim).
+*   The clock (`last_retrieved`, `retrieval_count`) is written only by `touch`.
 
-`recall`, `retrieve`, `search` і `detect_torsion` не пишуть нічого: конфлікт — не вердикт. `update`, `update_batch` і `update_many` відмовляють (`ValueError`), якщо їм передати P, `effective_spike`, лічильники V або годинник. Нова оцінка тиску — це новий `save`.
+`recall`, `retrieve`, `search` and `detect_torsion` write nothing: a conflict is not a verdict. `update`, `update_batch` and `update_many` refuse (`ValueError`) if they are given P, `effective_spike`, the V counters or the clock. A new pressure estimate is a new `save`.
 
-**Carried number** = $P \times V$, індекс на виразі. Він ніколи не менший за вагу, тож поріг по індексу не відкидає жодного рядка, який пройшов би точний поріг.
-
----
-
-### 3.6. Покрокове інкрементне згасання (Incremental Decay)
-
-Оскільки PDM не використовує зовнішніх планувальників, при кожному виклику `recall()` або `decay()` виконується інкрементне згасання збереженого значення тиску у БД, якщо минув період гарантованого збереження $t_{\text{persistence}}$:
-
-$$\text{new\_p} = \begin{cases} 
-P_{\text{magnitude}} \times \text{decay\_rate}^{(\text{days\_elapsed} - t_{\text{persistence}})}, & \text{якщо } \text{days\_elapsed} > t_{\text{persistence}} \\
-P_{\text{magnitude}}, & \text{якщо } \text{days\_elapsed} \le t_{\text{persistence}} 
-\end{cases}$$
-
-Де:
-*   $\text{days\_elapsed}$ — час у днях з моменту створення спогаду.
-*   $\text{decay\_rate}$ — мультиплікатор згасання тиску за день після закінчення гарантованого періоду (за замовчуванням $0.9$, тобто втрата 10% тиску щодня).
-
-Спогад, чия вага ($P \times V \times 0.5^{t/T_{1/2}}$) нижча за поріг **`DEFAULT_MIN_P` (30 = 0.3 повного тиску)**, не видаляється: він стає тихим, звичайний retrieve його не дістає, а search дістає. `count_silent()` рахує такі спогади (PDM v1.9).
+**Carried number** = $P \times V$, an index on an expression. It is never less than the weight, so a threshold on the index does not reject a single row that would pass the exact threshold.
 
 ---
 
-### 3.7. Часова геометрія PDM-T (Temporal Deformation)
+### 3.6. Decay on read and silent memories
 
-Для спогадів, які мають чіткий дедлайн (наприклад, завдання або нагадування), застосовується модель часової деформації **PDM-T**. Вона симулює зростання тривожності (тиску) наближенням до дедлайну.
+Decay is never written to the database. It is computed on every read from the clock and the half-life (section 3.5), so the stored $P_{\text{magnitude}}$ stays as it was saved. The older per-day rule, which multiplied the stored pressure by `decay_rate`, has been removed: it penalized a memory twice.
 
-#### До настання дедлайну ($T_{\text{remaining\_days}} > 0$):
+A memory whose weight ($P \times V \times 0.5^{t/T_{1/2}}$) is below the **`DEFAULT_MIN_P` threshold (30 = 0.3 of full pressure)** is not deleted: it becomes silent, so an ordinary retrieve does not reach it, but search does. `count_silent()` counts such memories (PDM v1.9). `decay()` is deprecated and only returns the same count.
 
-1.  **Деформація кривизни ($C_T$):**
+---
+
+### 3.7. PDM-T temporal geometry (Temporal Deformation)
+
+For memories with a definite deadline (for example, tasks or reminders), the **PDM-T** temporal deformation model is applied. It simulates how anxiety (pressure) grows as the deadline approaches.
+
+#### Before the deadline ($T_{\text{remaining\_days}} > 0$):
+
+1.  **Curvature deformation ($C_T$):**
     $$C_T = \min\left(5.0, c_{\text{base}} \times \left(1 + \frac{\text{persist}}{T_{\text{remaining}}}\right)\right)$$
-2.  **Товщина мембрани ($S_T$):**
+2.  **Membrane thickness ($S_T$):**
     $$S_T = \max\left(0.01, \frac{s_{\text{base}}}{1 + \text{urgency\_rate} \times \left(1 - \frac{T_{\text{remaining}}}{\text{persist}}\right)}\right)$$
-3.  **Деформований тиск ($P_T$):**
+3.  **Deformed pressure ($P_T$):**
     $$P_T = \min\left(10.0, p_{\text{base}} \times \text{urgency\_rate}^{\frac{1}{T_{\text{remaining}}}}\right)$$
-4.  **Енергетична емісія дедлайну ($E_T$):**
+4.  **Deadline energy emission ($E_T$):**
     $$\text{raw\_e\_t} = C_T \times \frac{1}{S_T} \times P_T$$
     $$E_T = \min\left(1.0, \max\left(0.0, \frac{\text{raw\_e\_t}}{\text{raw\_e\_t} + 10.0}\right)\right)$$
     
-Якщо $E_T > 0.75$, спогад набуває статусу **`URGENT`** (терміновий).
+If $E_T > 0.75$, the memory gets the **`URGENT`** status.
 
-#### Після дедлайну ($T_{\text{remaining\_days}} \le 0$):
-Енергія дедлайну скидається до нуля ($E_T = 0$), а вага спогаду починає швидко згасати із кожним днем протермінування:
+#### After the deadline ($T_{\text{remaining\_days}} \le 0$):
+The deadline energy drops to zero ($E_T = 0$), and the weight of the memory starts to decay quickly with every day overdue:
 
 $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \text{decay\_rate})^{\text{days\_past}}$$
 
 ---
 
-## 4. Потоки даних та життєвий цикл спогаду
+## 4. Data flows and the life cycle of a memory
 
-### 4.1. Збереження спогаду (`Memory.save`)
+### 4.1. Saving a memory (`Memory.save`)
 
-Коли додаток ініціює збереження інформації через SDK:
+When an application saves information through the SDK:
 
 ```
-[Сирий текст факту] + [Теги / Джерело / Дедлайн]
+[Raw fact text] + [Tags / Source / Deadline]
                      │
                      ▼
              Memory.save()
                      │
                      ▼
- 1. Валідація тексту (обрізка до 500 символів)
- 2. Визначення домену знань (на основі тегів)
- 3. Обчислення початкового ефективного сплеску (effective_spike)
- 4. Створення об'єкта SignatureRecord
+ 1. Validate the text (cut to 500 characters)
+ 2. Determine the knowledge domain (from the tags)
+ 3. Compute the initial effective spike (effective_spike)
+ 4. Create the SignatureRecord object
                      │
                      ▼
          BaseStorage.save(sig)
@@ -239,213 +230,213 @@ $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \te
          ┌───────────┴───────────┐
          ▼                       ▼
    [SQLiteDriver]          [CloudDriver]
-   - Запис у локальний     - POST /api/v1/pdm/ingest
-     файл бази даних       - або ingest/batch (save_many)
+   - Write to the local    - POST /api/v1/pdm/ingest
+     database file         - or ingest/batch (save_many)
                            - dedupe: GET …/by-hash
                            - idempotency: key lookup / ingest
 ```
 
-На recall storage спочатку тягне кандидатів через `list` (на cloud — `GET /pdm/signatures` без side-effect `retrieve`), далі TAS працює locally in-process як на SQLite.
+On recall, the storage first pulls candidates through `list` (on the cloud, `GET /pdm/signatures` without the `retrieve` side effect), and then TAS runs locally in-process, as it does on SQLite.
 
 ---
 
-### 4.2. Пошук та вилучення спогадів (`Memory.recall`)
+### 4.2. Searching and retrieving memories (`Memory.recall`)
 
-`recall()` повертає хіти `retrieve()`; `search_cost` лише знижує θ (не нижче 10). Порядок PDM v1.9 (зміна 12):
+`recall()` returns the hits of `retrieve()`; `search_cost` only lowers θ (never below 10). The PDM v1.9 order (change 12):
 
 ```
    Memory.retrieve(cue, area, min_p=θ, budget, continuation)
                                │
                                ▼
-   1. Маршрути. Слова запиту (будь-яким письмом) → pdm_tags; area обмежує все.
-      Якщо тегованих рядків над порогом менше 50, додається listing:
-      уся область, теговані першими.
+   1. Routes. The query's words (in any script) → pdm_tags; area limits everything.
+      If fewer than 50 tagged rows are above the threshold, a listing is added:
+      the whole area, tagged rows first.
                                │
                                ▼
-   2. Поріг по індексу: carried number (P × V) ≥ θ
+   2. Threshold on the index: carried number (P × V) ≥ θ
                                │
                                ▼
-   3. Точна вага кожного кандидата під одним as_of; бюджет рахує кандидатів
+   3. Exact weight of every candidate under one as_of; the budget counts candidates
                                │
                                ▼
-   4. Match score: coupling × вага × intent_weight × (1 + терміновість), той самий θ
+   4. Match score: coupling × weight × intent_weight × (1 + urgency), the same θ
                                │
                                ▼
-   5. Прапорці: STANDALONE / RECOVERY, support in doubt, owl, duck → action_status
+   5. Flags: STANDALONE / RECOVERY, support in doubt, owl, duck → action_status
                                │
                                ▼
    RetrieveResult: hits, routes, area, θ, as_of, completed, continuation
 ```
 
-Нічого не записується. Викликач сам повідомляє про використання (`touch`) і про результат (`reinforce` / `penalize`).
+Nothing is written. The caller itself reports the use (`touch`) and the result (`reinforce` / `penalize`).
 
-**Зв'язки (зміни 7, 8).**
-*   `save(rests_on=[...])` пише support-зв'язки.
-*   `touch` пише coaccess між рядками, використаними разом (до 5 найкращих).
-*   `penalize` на `VALIDATED` — це корекція: усе, що спирається на рядок по support, стає `REOPENED`, хоч як далеко. Цикли обходяться один раз.
-*   Coaccess корекцію не переносить.
+**Links (changes 7, 8).**
+*   `save(rests_on=[...])` writes support links.
+*   `touch` writes coaccess between rows that were used together (up to the 5 best).
+*   `penalize` on a `VALIDATED` row is a correction: everything that rests on the row through support becomes `REOPENED`, however far away. Cycles are walked once.
+*   Coaccess does not carry a correction.
 
-**Claim (зміни 4–6).**
+**Claim (changes 4–6).**
 *   `save(claim=Claim(direction, due, outcome_source, watch_window_days))`.
-*   Owl — claim `occurs` після due, без зафіксованої події.
-*   Duck — claim `absent`, яку не перевірило жодне спостереження.
+*   Owl — an `occurs` claim past its due, with no recorded event.
+*   Duck — an `absent` claim that no observation has checked.
 
-**Settlement (зміна 5).** Одна claim — один вердикт, який змінюється на місці:
+**Settlement (change 5).** One claim has one verdict, which changes in place:
 
-| Вердикт | `occurs` | `absent` |
+| Verdict | `occurs` | `absent` |
 |---|---|---|
-| `on_time` | правильна | неправильна |
-| `late` | неправильна | правильна |
-| `observed_absent` | неправильна | правильна |
-| `not_by_due` | неправильна | правильна |
+| `on_time` | correct | wrong |
+| `late` | wrong | correct |
+| `observed_absent` | wrong | correct |
+| `not_by_due` | wrong | correct |
 | `expired_unobserved` | — | — |
 
-*   `settle_due_claims()` — прохід раз на цикл. Він бере лише відкриті claim, чий due настав (індекс `idx_pdm_open_claims`). Прив'язана до джерела claim без звіту → `not_by_due`. Неприв'язана, або проміжок (`report_coverage_gap`) торкається її інтервалу → `expired_unobserved`, V не змінюється. Сам прохід нічого не запускає: його викликає викликач. На cloud store прохід робить сервер, і метод кидає `RuntimeError`.
-*   `validate_claim(id, outcome, event_time=, report_time=)` — спостереження `occurred` / `observed_absent` / `unknown`. `occurred` до due — `on_time`, у межах watch window — `late`, пізніше — поза claim. Прив'язану вже вирішену claim можна змінити лише поки watch window відкрите; неприв'язану — будь-коли.
-*   Claim додає до V щонайбільше один лічильник. Зміна вердикту переносить його, а не додає другий. Запис проходить лише тоді, коли рядок ще має вердикт, з якого його рахували; інакше вердикт перечитується.
-*   Неправильний вердикт на `VALIDATED` claim — корекція: усе, що спирається на неї по support, стає `REOPENED`.
-*   Проміжок, про який повідомили після due, змінює `not_by_due` на `expired_unobserved` і повертає лічильник, поки watch window відкрите. Повторно відкриті залежні лишаються відкритими.
+*   `settle_due_claims()` — a pass once per cycle. It takes only open claims whose due has come (index `idx_pdm_open_claims`). A claim bound to a source, with no report → `not_by_due`. An unbound claim, or one whose interval is touched by a gap (`report_coverage_gap`) → `expired_unobserved`, and V does not change. The pass does not start itself: the caller calls it. On a cloud store the server does the pass, and the method raises `RuntimeError`.
+*   `validate_claim(id, outcome, event_time=, report_time=)` — an observation: `occurred` / `observed_absent` / `unknown`. `occurred` before due is `on_time`, within the watch window it is `late`, and later than that it is outside the claim. A bound claim that is already settled can be changed only while the watch window is open; an unbound one, at any time.
+*   A claim adds at most one count to V. A change of verdict moves that count and does not add a second one. The write goes through only while the row still has the verdict it was computed from; otherwise the verdict is read again.
+*   A wrong verdict on a `VALIDATED` claim is a correction: everything that rests on it through support becomes `REOPENED`.
+*   A gap reported after due changes `not_by_due` to `expired_unobserved` and gives the count back while the watch window is open. Dependents that were reopened stay open.
 
-**Тиша замість видалення.** `decay()` нічого не видаляє, `count_silent()` рахує тихих. Апгрейд повертає рядки, які міг видалити старий `decay()` (вага < 37.5); решта видалень лишається.
+**Silence instead of deletion.** `decay()` deletes nothing, and `count_silent()` counts the silent memories. The upgrade brings back rows that the old `decay()` may have deleted (weight < 37.5); other deletions stay.
 
-**Ще не зроблено.** Curve sweep (зміна 13) чекає рішення. Sill S, I2, cross-drawer resonance і `require_tri` у SDK відсутні. На cloud store `context` і `support_in_doubt` не рахуються (None), тож хіт там завжди `UNVALIDATED` для дії.
-
----
-
-### 4.3. Автоматичний імпорт (`Memory.ingest`)
-
-Модуль `pdm_memory.ingest` призначений для міграції застарілих даних (legacy data) у формат PDM. Він може працювати у двох режимах:
-
-#### Режим 1: Прямий імпорт
-Використовує евристичні правила для автоматичного мапінгу колонок CSV або ключів словника (наприклад, перейменування `importance` -> `p_magnitude`, `labels` -> `intent_tags`). Якщо теги не вказано, вони автоматично генеруються шляхом вилучення іменників та значущих слів із тексту.
-
-#### Режим 2: Синтез сигнатур через LLM
-Якщо в метод передано екземпляр LLM-клієнта (`openai_client` або `anthropic_client`), то для кожного рядка викликається модель `gpt-4o-mini` або `claude-3-haiku`, яка виконує наступну роботу за спеціальним промптом:
-1.  Стискає сирий текст у факт довжиною до 500 символів без зайвого шуму.
-2.  Визначає від 3 до 5 релевантних пошукових тегів.
-3.  Рекомендує рівень первинної важливості $p\_magnitude$ (від 0 до 100).
+**Not done yet.** The curve sweep (change 13) is waiting for a decision. Sill S, I2, cross-drawer resonance and `require_tri` are absent from the SDK. On a cloud store `context` and `support_in_doubt` are not computed (None), so a hit there is always `UNVALIDATED` for action.
 
 ---
 
-### 4.4. Двостороння синхронізація (`MemorySync.sync`)
+### 4.3. Automatic import (`Memory.ingest`)
 
-Забезпечує консистентність даних між локальною SQLite базою користувача та AZUS Cloud.
+The `pdm_memory.ingest` module is meant for migrating legacy data to the PDM format. It can work in two modes:
 
-#### Вирішення конфліктів:
-При синхронізації однакових сигнатур (з однаковим UUID) виникає конфлікт версій. **Стратегія розв'язання конфліктів у PDM:**
-*   Перемагає запис, який має **вищий показник тиску ($p\_magnitude$)**. Це гарантує, що найважливіша або найсвіжіша версія факту буде збережена.
-*   Якщо тиск однаковий, перемагає запис, створений пізніше.
+#### Mode 1: Direct import
+Uses heuristic rules to map CSV columns or dictionary keys automatically (for example, renaming `importance` -> `p_magnitude`, `labels` -> `intent_tags`). If no tags are given, they are generated automatically by extracting nouns and meaningful words from the text.
+
+#### Mode 2: Signature synthesis with an LLM
+If an LLM client instance (`openai_client` or `anthropic_client`) is passed to the method, the `gpt-4o-mini` or `claude-haiku-5-5` model is called for every row and does the following with a special prompt:
+1.  Compresses the raw text into a fact of up to 500 characters without extra noise.
+2.  Determines 3 to 5 relevant search tags.
+3.  Recommends an initial importance level $p\_magnitude$ (from 0 to 100).
 
 ---
 
-## 5. Структура Даних та Схема БД (SQLite)
+### 4.4. Two-way synchronization (`MemorySync.sync`)
 
-Локальний SQLite драйвер автоматично створює таблиці та індекси при першому зверненні. Схема оптимізована для швидкого пошуку сигнатур конкретного користувача та фільтрації за категоріями (шухлядами / drawers).
+Keeps the data consistent between the user's local SQLite database and AZUS Cloud.
 
-### 5.1. Таблиця `pdm_signatures`
+#### Conflict resolution:
+When identical signatures (with the same UUID) are synchronized, a version conflict arises. **The conflict resolution strategy in PDM:**
+*   The record with the **higher pressure ($p\_magnitude$)** wins. This guarantees that the most important or the freshest version of the fact is kept.
+*   If the pressure is the same, the record created later wins.
 
-Містить повну інформацію про кожен окремий спогад:
+---
 
-| Назва колонки | Тип даних | Опис |
+## 5. Data structure and database schema (SQLite)
+
+The local SQLite driver creates the tables and indexes automatically on first access. The schema is optimized for fast lookup of a particular user's signatures and for filtering by category (drawers).
+
+### 5.1. The `pdm_signatures` table
+
+Holds the full information about each memory:
+
+| Column name | Data type | Description |
 | :--- | :--- | :--- |
-| `id` | TEXT (PK) | Унікальний ідентифікатор спогаду (UUIDv4) |
-| `user` | TEXT | Ідентифікатор користувача (для багатокористувацьких середовищ) |
-| `compressed_fact` | TEXT | Стислий зміст спогаду (до 500 символів) |
-| `compressed_fact_hash`| TEXT | SHA-256 хеш тексту (використовується для порівняння та в режимі приватності) |
-| `source` | TEXT | Джерело походження (`chat`, `manual`, `csv`, `api`) |
-| `p_magnitude` | REAL | Поточний збережений тиск спогаду (0.0–100.0) |
-| `t_persistence` | REAL | Термін гарантованого збереження в днях |
-| `phase_privilege` | REAL | Фазовий множник пріоритету |
-| `effective_spike` | REAL | Розраховане значення початкового сплеску |
-| `intent_tags` | TEXT | JSON-масив тегів (наприклад, `["units", "formatting"]`) |
-| `question_regime` | TEXT | Контекстний режим запиту (`neutral`, `trading`, `engineering`...) |
-| `domain` | TEXT | Домен пам'яті (`insight`, `core_fact`, `market_signal`...) |
-| `drawer_domain` | TEXT | Категорія шухляди (за замовчуванням `general`) |
-| `retrieval_count` | INTEGER | Загальна кількість успішних вилучень спогаду |
-| `last_retrieved` | TEXT | Дата і час останнього використання (ISO 8601) |
-| `created_at` | TEXT | Дата і час створення спогаду (ISO 8601) |
-| `validation_prediction_total` | INTEGER | Кількість спроб валідації спогаду |
-| `validation_prediction_correct` | INTEGER | Кількість успішних валідацій |
-| `decay_rate` | REAL | Добовий множник згасання (зазвичай 0.9) |
-| `t_deadline` | TEXT | Дата і час дедлайну для PDM-T (опціонально) |
-| `urgency_rate` | REAL | Коефіцієнт зростання терміновості (для часової геометрії) |
-| `metadata` | TEXT | JSON-рядок із будь-якими додатковими метаданими |
-| `validation_status` | TEXT | `UNVALIDATED`, `VALIDATED` або `REOPENED` (пише лише validate) |
-| `direction` | TEXT | Claim: `occurs`, `absent` або `''` (немає claim) |
-| `outcome_source` | TEXT | Прив'язане джерело claim (`''` — лише спостереження) |
-| `due` | TEXT | Коли claim читається (ISO 8601) |
-| `watch_window` | REAL | Днів після due, коли пізній звіт ще може змінити вердикт |
-| `outcome`, `verdict` | TEXT | Спостереження і єдиний вердикт claim (`''`, поки відкрита) |
-| `event_time`, `report_time` | TEXT | Коли подія сталася і коли пам'ять про неї дізналася |
+| `id` | TEXT (PK) | Unique identifier of the memory (UUIDv4) |
+| `user` | TEXT | User identifier (for multi-user environments) |
+| `compressed_fact` | TEXT | Compressed content of the memory (up to 500 characters) |
+| `compressed_fact_hash`| TEXT | SHA-256 hash of the text (used for comparison and in privacy mode) |
+| `source` | TEXT | Where it came from (`chat`, `manual`, `csv`, `api`) |
+| `p_magnitude` | REAL | Pressure of the memory, written once at save time (0.0–100.0) |
+| `t_persistence` | REAL | Guaranteed retention period in days |
+| `phase_privilege` | REAL | Phase priority multiplier |
+| `effective_spike` | REAL | Computed value of the initial spike |
+| `intent_tags` | TEXT | JSON array of tags (for example, `["units", "formatting"]`) |
+| `question_regime` | TEXT | Context regime of the query (`neutral`, `trading`, `engineering`...) |
+| `domain` | TEXT | Memory domain (`insight`, `core_fact`, `market_signal`...) |
+| `drawer_domain` | TEXT | Drawer category (`general` by default) |
+| `retrieval_count` | INTEGER | Total number of successful retrievals of the memory |
+| `last_retrieved` | TEXT | Date and time of the last use (ISO 8601) |
+| `created_at` | TEXT | Date and time the memory was created (ISO 8601) |
+| `validation_prediction_total` | INTEGER | Number of attempts to validate the memory |
+| `validation_prediction_correct` | INTEGER | Number of successful validations |
+| `decay_rate` | REAL | Legacy field (0.9 by default); decay does not use it |
+| `t_deadline` | TEXT | Deadline date and time for PDM-T (optional) |
+| `urgency_rate` | REAL | Urgency growth coefficient (for temporal geometry) |
+| `metadata` | TEXT | JSON string with any additional metadata |
+| `validation_status` | TEXT | `UNVALIDATED`, `VALIDATED` or `REOPENED` (written only by validate) |
+| `direction` | TEXT | Claim: `occurs`, `absent` or `''` (no claim) |
+| `outcome_source` | TEXT | The source the claim is bound to (`''` — observations only) |
+| `due` | TEXT | When the claim is read (ISO 8601) |
+| `watch_window` | REAL | Days after due during which a late report can still change the verdict |
+| `outcome`, `verdict` | TEXT | The observation and the single verdict of the claim (`''` while it is open) |
+| `event_time`, `report_time` | TEXT | When the event happened and when the memory learned of it |
 
-#### Індекси:
-1.  `idx_pdm_user_pressure` на полях `(user, p_magnitude DESC)`: оптимізує вибірку найважливіших спогадів користувача при початковому скануванні в `recall()`.
-2.  `idx_pdm_user_drawer` на полях `(user, drawer_domain)`: прискорює пошук спогадів у розрізі окремої категорії.
-3.  `idx_pdm_user_carried` на `(user, P × V)`: поріг θ без обчислення ваги кожного рядка.
-4.  `idx_pdm_open_claims` на `(user, due)` для відкритих claim.
+#### Indexes:
+1.  `idx_pdm_user_pressure` on `(user, p_magnitude DESC)`: optimizes selecting the user's most important memories during the initial scan in `recall()`.
+2.  `idx_pdm_user_drawer` on `(user, drawer_domain)`: speeds up searching for memories within one category.
+3.  `idx_pdm_user_carried` on `(user, P × V)`: the θ threshold without computing the weight of every row.
+4.  `idx_pdm_open_claims` on `(user, due)` for open claims.
 
-### 5.3. Таблиці v1.9
+### 5.2. The `pdm_drawers` table
 
-*   `pdm_tags(user, word, pressure_id)`, PK `(user, word, pressure_id)`. Теги в нижньому регістрі, пишуться разом із рядком; запит іде по індексу, а не скануванням `intent_tags`.
-*   `pdm_links(user, pressure_id, neighbor_id, kind, status_at_write, v_at_write, written_at)`, PK `(pressure_id, neighbor_id, kind)`, індекси з обох боків. `kind`: `support` або `coaccess`.
-*   `pdm_coverage_gaps(user, source, gap_from, gap_to)` — проміжки, коли джерело не звітувало.
+Stores information about the sections/categories of memory:
 
-### 5.2. Таблиця `pdm_drawers`
+*   `domain` (TEXT): Name of the category (drawer).
+*   `user` (TEXT): Owner of the category.
+*   `description` (TEXT): Short description of what the category is for.
+*   **Primary key (PK):** `(domain, user)`
 
-Зберігає інформацію про розділи/категорії пам'яті:
+### 5.3. v1.9 tables
 
-*   `domain` (TEXT): Назва категорії (шухляди).
-*   `user` (TEXT): Власник категорії.
-*   `description` (TEXT): Короткий опис призначення категорії.
-*   **Первинний ключ (PK):** `(domain, user)`
-
----
-
-## 6. Інтеграції з LLM та Клієнтські Адаптери
-
-Для безшовної інтеграції PDM у цикли генерації текстів SDK надає обгортки (adapters) для офіційних клієнтів OpenAI та Anthropic (`wrap_openai` та `wrap_anthropic`).
-
-### Механізм автоматичного циклу пам'яті:
-
-```
-                  Клієнт викликає: client.chat("Який формат мені обрати?")
-                                             │
-                                             ▼
-                 1. Автоматичний recall() з текстом запиту користувача
-                                             │
-                                             ▼
-           2. Виклик ContextWindowManager для фільтрації спогадів за токенами
-                                             │
-                                             ▼
-         3. Форматування спогадів у системний блок та ін'єкція у системний промпт
-                                             │
-                                             ▼
-                        4. Відправка запиту до хмарного API LLM
-                                             │
-                                             ▼
-                         5. Отримання відповіді від мовної моделі
-                                             │
-                                             ▼
-          6. Автоматичне збереження запиту користувача та відповіді LLM у базу PDM
-             (з низьким початковим тиском: 40 для юзера, 35 для асистента)
-                                             │
-                                             ▼
-                    Повернення відповіді користувачу в додаток
-```
-
-#### Контроль контекстного вікна (`ContextWindowManager`):
-*   Адаптер отримує обмеження на токени пам'яті (за замовчуванням 1500 токенів).
-*   Якщо сумарний обсяг знайдених спогадів перевищує ліміт, `ContextWindowManager` починає відкидати спогади з найменшим значенням ефективного тиску ($P_{\text{effective}}$), поки обсяг не впишеться в бюджет.
-*   Для точного підрахунку токенів використовується бібліотека `tiktoken` (кодування моделі, наприклад `cl100k_base`). Якщо бібліотека відсутня в системі, застосовується наближене обчислення за формулою: $\text{tokens} = \frac{\text{len}(\text{text})}{4}$.
+*   `pdm_tags(user, word, pressure_id)`, PK `(user, word, pressure_id)`. Tags are in lower case and are written together with the row; a query goes through the index and does not scan `intent_tags`.
+*   `pdm_links(user, pressure_id, neighbor_id, kind, status_at_write, v_at_write, written_at)`, PK `(pressure_id, neighbor_id, kind)`, indexed from both sides. `kind`: `support` or `coaccess`.
+*   `pdm_coverage_gaps(user, source, gap_from, gap_to)` — the intervals when a source did not report.
 
 ---
 
-## 7. Інструменти розробника та CLI
+## 6. LLM integrations and client adapters
 
-SDK містить консольну утиліту `pdm-cli` для діагностики, перевірки та обслуговування баз даних пам'яті.
+To integrate PDM smoothly into text generation loops, the SDK provides wrappers (adapters) for the official OpenAI and Anthropic clients (`wrap_openai` and `wrap_anthropic`).
 
-### 7.1. Звіт про прозорість (`Memory.explain`)
-Метод дозволяє розробникам зрозуміти, чому саме конкретний спогад піднявся у видачі або який у нього рівень згасання. Він повертає об'єкт `ExplainReport`, що рендерить структуровану таблицю:
+### How the automatic memory loop works:
+
+```
+                  The client calls: client.chat("Which format should I choose?")
+                                             │
+                                             ▼
+                 1. Automatic recall() with the text of the user's query
+                                             │
+                                             ▼
+           2. ContextWindowManager is called to filter the memories by tokens
+                                             │
+                                             ▼
+         3. The memories are formatted as a system block and injected into the system prompt
+                                             │
+                                             ▼
+                        4. The request is sent to the cloud LLM API
+                                             │
+                                             ▼
+                         5. The language model's reply is received
+                                             │
+                                             ▼
+          6. The user's query and the LLM's reply are saved to the PDM database automatically
+             (with a low initial pressure: 40 for the user, 35 for the assistant)
+                                             │
+                                             ▼
+                    The reply is returned to the user in the application
+```
+
+#### Context window control (`ContextWindowManager`):
+*   The adapter gets a limit on memory tokens (1500 tokens by default).
+*   If the total size of the memories found exceeds the limit, `ContextWindowManager` starts dropping the memories with the lowest effective pressure ($P_{\text{effective}}$) until the size fits the budget.
+*   The `tiktoken` library is used to count tokens exactly (with the model's encoding, for example `cl100k_base`). If the library is not installed, an approximation is used: $\text{tokens} = \frac{\text{len}(\text{text})}{4}$.
+
+---
+
+## 7. Developer tools and CLI
+
+The SDK includes the `pdm-cli` console utility for diagnosing, checking and maintaining memory databases.
+
+### 7.1. Transparency report (`Memory.explain`)
+This method lets developers understand why a particular memory came up in the results, or how far it has decayed. It returns an `ExplainReport` object that renders a structured table:
 
 ```
 ╔══════════════════════════════════════════════════════
@@ -473,9 +464,9 @@ SDK містить консольну утиліту `pdm-cli` для діагн
 ╚══════════════════════════════════════════════════════
 ```
 
-### 7.2. CLI команди:
-*   `pdm-cli --user <name> list-memories --store <path>`: виводить список усіх спогадів із зазначенням тиску, тегів та тексту.
-*   `pdm-cli --user <name> explain <id> --store <path> --query "<text>"`: показує математичний звіт та зв'язок для конкретного запиту.
-*   `pdm-cli --user <name> decay --store <path> [--dry-run]`: примусово запускає очистку бази від застарілих спогадів із тиском нижче 30.0.
-*   `pdm-cli --user <name> stats --store <path>`: виводить агреговану статистику по шухлядах (drawers), середньому, мінімальному та максимальному тиску в системі.
-*   `pdm-cli --user <name> sync --store <path> --token <jwt> --direction <push/pull/bidirectional>`: запускає синхронізацію з AZUS Cloud через термінал.
+### 7.2. CLI commands:
+*   `pdm-cli --user <name> list-memories --store <path>`: lists all memories with their pressure, tags and text.
+*   `pdm-cli --user <name> explain <id> --store <path> --query "<text>"`: shows the math report and the coupling for a particular query.
+*   `pdm-cli --user <name> decay --store <path> [--dry-run]`: counts the silent memories (weight below 30.0). It deletes nothing, with or without `--dry-run`.
+*   `pdm-cli --user <name> stats --store <path>`: prints aggregate statistics by drawer, with the average, minimum and maximum pressure in the system.
+*   `pdm-cli --user <name> sync --store <path> --token <jwt> --direction <push/pull/bidirectional>`: runs synchronization with AZUS Cloud from the terminal.

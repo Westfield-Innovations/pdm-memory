@@ -35,6 +35,7 @@ from pdm_memory.core.math import calculate_effective_spike, infer_domain
 from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.core.text_limit import require_text_fits
 from pdm_memory.filters import FilterRefused
+from pdm_memory.ingest.auto_signature import AutoSignatureGenerator, SignatureModelError
 from pdm_memory.storage.base import BaseStorage
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,7 @@ class DataIngester:
                     If None, auto-detect via _FIELD_ALIASES.
         llm_client: Optional LLM client for auto-signature generation.
                     If provided, missing fields are filled via the LLM.
+        llm_model:  Model for ``llm_client``. Default: a small one per provider.
         check:      Optional ``text -> marks`` gate run before each save; it raises
                     FilterRefused for a row that must not be stored (counted as
                     ``blocked``), and its marks land in ``metadata["filters"]``.
@@ -98,11 +100,13 @@ class DataIngester:
         mapping: dict[str, str] | None = None,
         llm_client: Any | None = None,
         check: Callable[[str], dict[str, Any]] | None = None,
+        llm_model: str | None = None,
     ) -> None:
         self._storage = storage
         self._user = user
         self._mapping = mapping
         self._llm_client = llm_client
+        self._llm_model = llm_model
         self._check = check
 
     def ingest_rows(self, rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -128,6 +132,8 @@ class DataIngester:
                 counts["saved"] += 1
             except FilterRefused:
                 counts["blocked"] += 1
+            except SignatureModelError:
+                raise  # every other row would fail the same way
             except Exception as e:
                 logger.warning("[PDM-Ingest] Row %d failed: %s", i, e)
                 counts["errors"] += 1
@@ -226,15 +232,13 @@ class DataIngester:
 
     def _generate_fact_via_llm(self, raw: str) -> str:
         """Ask the LLM to compress raw data into a ≤500 char fact."""
-        from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
-        gen = AutoSignatureGenerator(self._llm_client)
+        gen = AutoSignatureGenerator(self._llm_client, model=self._llm_model)
         result = gen.generate(raw)
         return result.compressed_fact if result else ""
 
     def _generate_tags_via_llm(self, text: str) -> list[str]:
         """Ask the LLM to generate 3+ tags for a text."""
-        from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
-        gen = AutoSignatureGenerator(self._llm_client)
+        gen = AutoSignatureGenerator(self._llm_client, model=self._llm_model)
         result = gen.generate(text)
         return result.intent_tags if result else []
 

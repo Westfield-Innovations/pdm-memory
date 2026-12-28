@@ -137,7 +137,7 @@ def _openai():
 
 def _anthropic():
     client = MagicMock()
-    client.messages.create.return_value.content = [MagicMock(text="a reply")]
+    client.messages.create.return_value.content = [MagicMock(type="text", text="a reply")]
     return PDMAnthropicClient(client, memory=None)
 
 

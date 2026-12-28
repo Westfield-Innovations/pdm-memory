@@ -138,7 +138,7 @@ CREATE INDEX IF NOT EXISTS idx_pdm_user_id
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_user_idempotency
     ON pdm_signatures (user, idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
+    WHERE idempotency_key IS NOT NULL AND is_deleted = 0;
 
 CREATE TABLE IF NOT EXISTS pdm_drawers (
     domain          TEXT NOT NULL,
@@ -195,7 +195,7 @@ CREATE INDEX IF NOT EXISTS idx_pdm_user_id
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_user_idempotency
     ON pdm_signatures ("user", idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
+    WHERE idempotency_key IS NOT NULL AND is_deleted = 0;
 
 CREATE TABLE IF NOT EXISTS pdm_drawers (
     domain          TEXT NOT NULL,
@@ -204,6 +204,63 @@ CREATE TABLE IF NOT EXISTS pdm_drawers (
     PRIMARY KEY (domain, "user")
 );
 """
+
+
+def _key_index_skips_deleted_sqlite(conn: Any) -> bool:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_pdm_user_idempotency'"
+    ).fetchone()
+    return row is not None and "is_deleted" in row[0]
+
+
+def _free_deleted_keys_sqlite(conn: Any) -> None:
+    """
+    Swap an idempotency index made when a deleted row still held its key.
+
+    ``CREATE INDEX IF NOT EXISTS`` keeps the old definition, so the swap is
+    explicit. The name stays, so an older SDK opens the store and leaves the
+    index alone; the new rule is looser, so the build cannot fail on old rows.
+    Checked again under the write lock, so two openers swap once.
+    """
+    if _key_index_skips_deleted_sqlite(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _key_index_skips_deleted_sqlite(conn):
+            conn.execute("DROP INDEX IF EXISTS idx_pdm_user_idempotency")
+            conn.execute(
+                "CREATE UNIQUE INDEX idx_pdm_user_idempotency "
+                "ON pdm_signatures (user, idempotency_key) "
+                "WHERE idempotency_key IS NOT NULL AND is_deleted = 0"
+            )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:  # SQLite may have ended it itself
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _key_index_skips_deleted_postgres(conn: Any) -> bool:
+    row = conn.execute(
+        "SELECT indexdef FROM pg_indexes "
+        "WHERE schemaname = current_schema() AND indexname = 'idx_pdm_user_idempotency'"
+    ).fetchone()
+    return row is not None and "is_deleted" in row["indexdef"]
+
+
+def _free_deleted_keys_postgres(conn: Any) -> None:
+    """The PostgreSQL twin of ``_free_deleted_keys_sqlite``; the caller commits."""
+    if _key_index_skips_deleted_postgres(conn):
+        return
+    # Blocks other writers and other upgraders, not readers.
+    conn.execute("LOCK TABLE pdm_signatures IN SHARE ROW EXCLUSIVE MODE")
+    if not _key_index_skips_deleted_postgres(conn):
+        conn.execute("DROP INDEX IF EXISTS idx_pdm_user_idempotency")
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_pdm_user_idempotency "
+            'ON pdm_signatures ("user", idempotency_key) '
+            "WHERE idempotency_key IS NOT NULL AND is_deleted = 0"
+        )
 
 
 def apply_sqlite_migrations(conn: Any) -> None:
@@ -237,8 +294,9 @@ def apply_sqlite_migrations(conn: Any) -> None:
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_user_idempotency "
         "ON pdm_signatures (user, idempotency_key) "
-        "WHERE idempotency_key IS NOT NULL"
+        "WHERE idempotency_key IS NOT NULL AND is_deleted = 0"
     )
+    _free_deleted_keys_sqlite(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_pdm_user_event_at "
         "ON pdm_signatures (user, t_event_at)"
@@ -290,8 +348,9 @@ def apply_postgres_migrations(conn: Any) -> None:
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_pdm_user_idempotency "
         'ON pdm_signatures ("user", idempotency_key) '
-        "WHERE idempotency_key IS NOT NULL"
+        "WHERE idempotency_key IS NOT NULL AND is_deleted = 0"
     )
+    _free_deleted_keys_postgres(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_pdm_user_event_at "
         'ON pdm_signatures ("user", t_event_at)'

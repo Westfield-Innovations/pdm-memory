@@ -11,12 +11,15 @@ PDM Explorer — local FastAPI dashboard for visualizing memory physics.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,6 +38,30 @@ logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 RESONANCE_LINK_THRESHOLD = 0.35
 MAX_LINKS = 400
+
+
+def _content_security_policy() -> str:
+    """
+    Only the Explorer's own script and d3 may run, so HTML that slips out of a
+    memory stays inert. The page's script is named by its hash: allowing inline
+    scripts would allow an injected one too.
+    """
+    page = STATIC_DIR / "index.html"
+    # Text mode turns CRLF into LF, as the browser does before it hashes.
+    html = page.read_text(encoding="utf-8") if page.is_file() else ""
+    hashes = " ".join(
+        f"'sha256-{base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
+        for script in re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+    )
+    return (
+        "default-src 'none'; "
+        f"script-src {hashes} https://cdn.jsdelivr.net/npm/d3@7; "
+        "style-src 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
 
 
 class ReinforceBody(BaseModel):
@@ -156,6 +183,15 @@ def create_app(
     )
     app.state.store = store
     app.state.user = user
+
+    policy = _content_security_policy()
+
+    @app.middleware("http")
+    async def add_policy(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if not request.url.path.startswith(("/docs", "/redoc")):  # FastAPI's own pages
+            response.headers["Content-Security-Policy"] = policy
+        return response
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

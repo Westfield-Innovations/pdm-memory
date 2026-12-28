@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pdm_memory import Memory
 from pdm_memory.core.constraints import (
     detect_constraint_violation,
@@ -187,6 +189,53 @@ class TestConstraintDetector:
         assert "Server Room" in violation.explanation
         assert pair is not None
         assert pair.kind == "entity_exclusion"
+
+
+class TestAmountsAndUnits:
+    @pytest.mark.parametrize(
+        ("cap", "request_", "blocked"),
+        [
+            # The multiplier counts beside a currency sign.
+            ("$50k", "$2M", True),
+            ("$5k", "$900", False),
+            ("$1.5 million", "$900k", False),
+            ("$2B", "$3 billion", True),
+            ("$500", "5k USD", True),
+            ("$5k", "900 dollars", False),
+            ("$2 million", "$2,000,000", False),
+            # Units of one kind are compared by size.
+            ("500 MB", "2 GB", True),
+            ("5 GB", "900 MB", False),
+            ("5GB", "900MB", False),
+            ("200 kW", "1 MW", True),
+            ("2 hours", "90 minutes", False),
+            ("2 hours", "150 minutes", True),
+            ("1 year", "12 months", False),
+            # Amounts of different kinds are not compared.
+            ("$500", "payment 2026", False),
+            ("$500", "2 GB of data", False),
+            ("$500", "$300 and 1500 widgets", False),
+            ("5 GB", "$900", False),
+            # A number without a unit is still held to the cap.
+            ("$500", "1500 for hardware", True),
+            ("$50k", "60000 for hardware", True),
+            ("50 kW", "60", True),
+            ("50 kW", "40", False),
+            ("500 per week", "$1500", True),
+            ("100 requests", "500 calls", True),
+            ("50k", "2M", True),
+        ],
+    )
+    def test_cap_against_request(self, cap: str, request_: str, blocked: bool) -> None:
+        rule = _rule(f"Invoice cap is {cap}", ["goal", "invoice", "cap"])
+        violation = detect_constraint_violation(rule, f"Approve invoice {request_}")
+        assert (violation is not None) is blocked, violation
+
+    def test_explanation_shows_the_amounts_as_written(self) -> None:
+        rule = _rule("GPU budget cap is $50k", ["goal", "gpu", "budget", "cap"])
+        violation = detect_constraint_violation(rule, "Authorize $2M for GPU scaling")
+        assert violation is not None
+        assert "GPU budget cap of $50k: requested $2M." in violation.explanation
 
 
 class TestBudgetHierarchyIntegration:

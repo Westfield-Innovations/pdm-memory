@@ -14,6 +14,7 @@ import pathlib
 import re
 
 import pytest
+from types import SimpleNamespace
 
 from pdm_memory import Memory
 from pdm_memory.event_log import EventLog
@@ -47,6 +48,8 @@ class _EmptyCursor:
 class _Recorder:
     def __init__(self):
         self.statements: list[str] = []
+        self.closed = False
+        self.info = SimpleNamespace(transaction_status=SimpleNamespace(name="IDLE"))
 
     def execute(self, sql, params=()):
         self.statements.append(sql)

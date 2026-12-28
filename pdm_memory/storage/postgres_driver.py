@@ -19,7 +19,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from typing import Any
 
@@ -169,14 +169,57 @@ class PostgresDriver(BaseStorage):
         return mapping_to_record(row) if row else None
 
     def _conn(self) -> Any:
-        if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = self._psycopg.connect(
+        conn = getattr(self._local, "conn", None)
+        if conn is not None and getattr(self._local, "txn_depth", 0) == 0:
+            status = conn.info.transaction_status.name
+            if status == "INERROR":  # a failed read; its error was already raised
+                with suppress(Exception):
+                    conn.rollback()
+            if status in ("IDLE", "INERROR"):
+                self._local.unsaved = False
+            if getattr(self._local, "unsaved", False):
+                # Not swapped before the commit, or a lost write would look saved.
+                self._local.unsaved = not conn.closed
+            elif self._lost(conn):
+                conn = None
+        if conn is None:
+            conn = self._local.conn = self._psycopg.connect(
                 self.dsn,
                 autocommit=False,
                 row_factory=self._dict_row,
             )
-            self._end_reads(self._local.conn)
-        return self._local.conn
+            self._end_reads(conn)
+        return conn
+
+    @staticmethod
+    def _lost(conn: Any) -> bool:
+        """
+        Whether the server has closed *conn*. No round trip: this reads what has
+        already arrived. The server's goodbye comes first and only then the end,
+        hence twice.
+        """
+        with suppress(Exception):
+            conn.pgconn.consume_input()
+            conn.pgconn.consume_input()
+        return conn.closed
+
+    @contextmanager
+    def _saving(self) -> Generator[Any]:
+        """
+        The connection for one write: saved whole, or undone when anything fails.
+
+        Without the rollback the failed write stays open and the server refuses
+        every later call. Inside ``transaction()`` that block decides.
+        """
+        conn = self._conn()
+        try:
+            yield conn
+            self._commit_if_idle(conn)
+        except BaseException:
+            if getattr(self._local, "txn_depth", 0) == 0:
+                with suppress(Exception):  # a lost connection has nothing to undo
+                    conn.rollback()
+            raise
 
     def _end_reads(self, conn: Any) -> None:
         """
@@ -206,6 +249,7 @@ class PostgresDriver(BaseStorage):
 
     def _commit_if_idle(self, conn: Any) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:
+            self._local.unsaved = False
             conn.commit()
 
     def close(self) -> None:
@@ -214,14 +258,13 @@ class PostgresDriver(BaseStorage):
             self._local.conn = None
 
     def save(self, sig: SignatureRecord) -> str:
-        conn = self._conn()
-        cur = conn.execute(_INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw))
-        row = cur.fetchone() if hasattr(cur, "fetchone") else None
-        if not row and hasattr(cur, "rowcount") and cur.rowcount == 0:
-            raise ValueError(f"Signature record with id '{sig.id}' already exists")
-        write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="postgres")
-        conn.execute(_INSERT_DRAWER_SQL, (sig.drawer_domain, sig.user, ""))
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            cur = conn.execute(_INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw))
+            row = cur.fetchone() if hasattr(cur, "fetchone") else None
+            if not row and hasattr(cur, "rowcount") and cur.rowcount == 0:
+                raise ValueError(f"Signature record with id '{sig.id}' already exists")
+            write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="postgres")
+            conn.execute(_INSERT_DRAWER_SQL, (sig.drawer_domain, sig.user, ""))
         logger.debug("[PDM-Postgres] Saved signature %s (P=%.1f)", sig.id, sig.p_magnitude)
         return sig.id
 
@@ -418,13 +461,13 @@ class PostgresDriver(BaseStorage):
 
         set_clause = ", ".join(f"{col} = %s" for col in prepared)
         values = list(prepared.values()) + [memory_id, user]
-        cur = self._conn().execute(
-            f'UPDATE pdm_signatures SET {set_clause} WHERE id = %s AND "user" = %s',
-            values,
-        )
-        if cur.rowcount and "intent_tags" in fields:
-            write_tags(self._conn(), [(user, memory_id, fields["intent_tags"])], dialect="postgres")
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f'UPDATE pdm_signatures SET {set_clause} WHERE id = %s AND "user" = %s',
+                values,
+            )
+            if cur.rowcount and "intent_tags" in fields:
+                write_tags(conn, [(user, memory_id, fields["intent_tags"])], dialect="postgres")
         if cur.rowcount == 0:
             logger.warning(
                 "[PDM-Postgres] update(%s) affected 0 rows (missing or wrong user=%s)",
@@ -450,10 +493,10 @@ class PostgresDriver(BaseStorage):
         if expect_verdict is not None:
             where += " AND verdict = %s"
             params.append(expect_verdict)
-        cur = self._conn().execute(
-            f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
+            )
         return cur.rowcount > 0
 
     def update_batch(
@@ -531,28 +574,26 @@ class PostgresDriver(BaseStorage):
         return results
 
     def delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            'UPDATE pdm_signatures SET is_deleted = 1 WHERE id = %s AND "user" = %s '
-            "AND is_deleted = 0",
-            (memory_id, user),
-        )
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                'UPDATE pdm_signatures SET is_deleted = 1 WHERE id = %s AND "user" = %s '
+                "AND is_deleted = 0",
+                (memory_id, user),
+            )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            'DELETE FROM pdm_signatures WHERE id = %s AND "user" = %s',
-            (memory_id, user),
-        )
-        conn.execute(
-            'DELETE FROM pdm_links WHERE "user" = %s AND (pressure_id = %s OR neighbor_id = %s)',
-            (user, memory_id, memory_id),
-        )
-        conn.execute(
-            'DELETE FROM pdm_tags WHERE pressure_id = %s AND "user" = %s', (memory_id, user)
-        )
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                'DELETE FROM pdm_signatures WHERE id = %s AND "user" = %s',
+                (memory_id, user),
+            )
+            conn.execute(
+                'DELETE FROM pdm_links WHERE "user" = %s AND (pressure_id = %s OR neighbor_id = %s)',
+                (user, memory_id, memory_id),
+            )
+            conn.execute(
+                'DELETE FROM pdm_tags WHERE pressure_id = %s AND "user" = %s', (memory_id, user)
+            )
 
     def list(
         self,
@@ -608,13 +649,13 @@ class PostgresDriver(BaseStorage):
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         if not rows:
             return 0
-        cur = self._conn().cursor()
-        cur.executemany(
-            'INSERT INTO pdm_links ("user", pressure_id, neighbor_id, kind, status_at_write, '
-            "v_at_write, written_at) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
-            [link_insert_row(user, link) for link in rows],
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.cursor()
+            cur.executemany(
+                'INSERT INTO pdm_links ("user", pressure_id, neighbor_id, kind, status_at_write, '
+                "v_at_write, written_at) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                [link_insert_row(user, link) for link in rows],
+            )
         return max(0, cur.rowcount)
 
     def links(
@@ -641,11 +682,11 @@ class PostgresDriver(BaseStorage):
     def save_coverage_gap(
         self, user: str, source: str, gap_from: datetime, gap_to: datetime
     ) -> int:
-        self._conn().execute(
-            'INSERT INTO pdm_coverage_gaps ("user", source, gap_from, gap_to) VALUES (%s, %s, %s, %s)',
-            (user, source, gap_from.isoformat(), gap_to.isoformat()),
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            conn.execute(
+                'INSERT INTO pdm_coverage_gaps ("user", source, gap_from, gap_to) VALUES (%s, %s, %s, %s)',
+                (user, source, gap_from.isoformat(), gap_to.isoformat()),
+            )
         return 0  # Memory.report_coverage_gap amends local verdicts itself
 
     def claims(

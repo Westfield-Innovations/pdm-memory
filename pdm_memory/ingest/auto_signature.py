@@ -64,6 +64,15 @@ Raw input to compress:
 """
 
 
+def claude_text(response: Any) -> str:
+    """The reply's text. Current models may put a thinking block before it."""
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+class SignatureModelError(RuntimeError):
+    """The provider refuses every call: a wrong key, no access, or a retired model."""
+
+
 @dataclass
 class AutoSignatureResult:
     compressed_fact: str
@@ -80,17 +89,17 @@ class AutoSignatureGenerator:
         llm_client: An OpenAI or Anthropic client instance.
                     The generator will duck-type to detect which one.
         model:      Model name override (defaults per provider).
-        max_tokens: Max tokens for the LLM response.
+        max_tokens: Max tokens for the LLM response, a Claude model's thinking included.
     """
 
     OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
-    ANTHROPIC_DEFAULT_MODEL = "claude-3-haiku-20240307"
+    ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5"
 
     def __init__(
         self,
         llm_client: Any,
         model: str | None = None,
-        max_tokens: int = 256,
+        max_tokens: int = 2048,
     ) -> None:
         self._client = llm_client
         self._model = model
@@ -105,10 +114,11 @@ class AutoSignatureGenerator:
             raw_text: The text to compress into a memory.
 
         Returns:
-            AutoSignatureResult or None on failure.
+            AutoSignatureResult, or None when this one text could not be compressed.
 
         Raises:
             TextTooLong: Over ``MAX_MODEL_INPUT`` characters, before the model is called.
+            SignatureModelError: The model or key is refused, so no text will work.
         """
         source_text = raw_text.strip()
         if len(source_text) > MAX_MODEL_INPUT:
@@ -128,6 +138,8 @@ class AutoSignatureGenerator:
                 logger.warning("[PDM-AutoSig] Unknown LLM provider; trying OpenAI API shape")
                 return self._call_openai(prompt)
         except Exception as e:
+            if getattr(e, "status_code", None) in (401, 403, 404):
+                raise SignatureModelError(f"The signature model cannot be used: {e}") from e
             logger.warning("[PDM-AutoSig] Generation failed: %s", type(e).__name__)
             return None
 
@@ -153,8 +165,7 @@ class AutoSignatureGenerator:
             max_tokens=self._max_tokens,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = resp.content[0].text if resp.content else ""
-        return self._parse_response(raw)
+        return self._parse_response(claude_text(resp))
 
     # ------------------------------------------------------------------
     # Parsing
