@@ -333,14 +333,19 @@ class EventLog:
         # partial set, and a rerun finds the event with no signatures.
         txn = getattr(self._storage, "transaction", None)
         ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
+        split = len(parts) > 1
         with ctx:
             for number, part in enumerate(parts, start=1):
+                # A part belongs to its event, so it is matched by its place there and
+                # never by its text: another event's equal part keeps its own link.
                 memory_id = self._memory.save(
                     part,
                     tags=tags,
                     p_magnitude=p_magnitude,
-                    metadata={"part": number, "parts": len(parts)}
-                    if len(parts) > 1
+                    metadata={"part": number, "parts": len(parts)} if split else None,
+                    dedupe=not split,
+                    idempotency_key=f"event-part:{event_id}:{number}:{hash_fact_text(part)}"
+                    if split
                     else None,
                 )
                 self._storage.link_signature(

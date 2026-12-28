@@ -865,3 +865,35 @@ def test_long_fact_is_refused_before_anything_is_written(event_log):
         event_log.ingest(event=event, facts=facts, payload="p")
     assert event_log._memory.count() == 0
     assert event_log._storage.list_source_events(user="default") == []
+
+
+def _record_as(event_log, text, reference):
+    event = event_log.event(
+        event_type="chat_message",
+        occurred_at=OCCURRED,
+        source_system="azus_chat",
+        raw_reference=reference,
+    )
+    return event_log.record(event, payload=text)
+
+
+def _part_numbers(facts):
+    return sorted((fact.metadata["part"], fact.metadata["parts"]) for fact in facts)
+
+
+def test_events_that_share_a_part_each_keep_all_their_parts(event_log):
+    opening = "Same opening sentence here. " * 17
+    first = opening + "First ending. " * 20
+    second = opening + "Second ending. " * 20
+    event_log.extract_signatures(_record_as(event_log, first, "chat:1:msg:1"), first)
+    facts = event_log.extract_signatures(_record_as(event_log, second, "chat:1:msg:2"), second)
+    assert _part_numbers(facts) == [(1, 2), (2, 2)]
+
+
+def test_an_event_that_repeats_a_part_keeps_every_copy(event_log):
+    text = "x" * 1500
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    assert _part_numbers(facts) == [(1, 3), (2, 3), (3, 3)]
+    again = event_log.extract_signatures(event_id, text, force=True)
+    assert {fact.id for fact in again} == {fact.id for fact in facts}

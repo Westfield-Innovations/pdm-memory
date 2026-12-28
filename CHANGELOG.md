@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: parts of a split event are matched by their place in the event, not by
+  their text, so an event that repeats a part or shares one with another event
+  keeps all of its parts.
 - Fix: the Explorer's conflict merge cut its generated note to 480 characters
   and then deleted both originals. It now keeps both notes and says the merged
   note is too long.
