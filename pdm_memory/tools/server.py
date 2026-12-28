@@ -45,7 +45,7 @@ class ResolveTorsionBody(BaseModel):
     signature_a_id: str
     signature_b_id: str
     use_ai: bool = True
-    reconciled_text: str | None = Field(default=None, max_length=500)
+    reconciled_text: str | None = None  # length is checked after stripping, by the save
 
 
 def _tag_jaccard(a: list[str], b: list[str]) -> float:

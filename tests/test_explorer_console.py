@@ -182,3 +182,15 @@ def test_a_model_draft_over_the_limit_is_not_used(monkeypatch) -> None:
     text, method = generate_reconciliation("Pump on.", "Pump off.")
     assert method == "heuristic"
     assert "Pump on." in text and "Pump off." in text
+
+
+def test_outer_spaces_do_not_count_toward_a_merged_note(client: TestClient, console_db: Path) -> None:
+    first, second = _save_pair(console_db, "Valve nine was inspected.", "Valve nine leaked.")
+    body = {"signature_a_id": first, "signature_b_id": second}
+    url = "/api/v1/torsion/resolve"
+    refused = client.post(url, json={**body, "reconciled_text": "m" * 501})
+    assert refused.status_code == 422
+    assert "limit is 500" in refused.json()["detail"]
+    merged = client.post(url, json={**body, "reconciled_text": "  " + "m" * 500 + "\n"})
+    assert merged.status_code == 200
+    assert merged.json()["reconciled_text"] == "m" * 500
