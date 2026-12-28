@@ -47,6 +47,7 @@ from pdm_memory.storage.schema import (
     apply_sqlite_migrations,
     claim_insert_values,
     increment_set_clause,
+    like_patterns,
     link_insert_row,
     mapping_to_link,
     mapping_to_record,
@@ -722,6 +723,7 @@ class SQLiteDriver(BaseStorage):
         include_deleted: bool = False,
         tag_any: builtins.list[str] | tuple[str, ...] | None = None,
         min_carried: float = 0.0,
+        fact_any: builtins.list[str] | tuple[str, ...] | None = None,
     ) -> builtins.list[SignatureRecord]:
         where = ["user = ?", "p_magnitude >= ?"]
         params: list = [user, min_pressure]
@@ -740,6 +742,11 @@ class SQLiteDriver(BaseStorage):
                 f"AND word IN ({', '.join('?' * len(tags))}))"
             )
             params.extend([user, *tags])
+        patterns = like_patterns(fact_any)
+        if patterns:
+            either = " OR ".join(["compressed_fact LIKE ? ESCAPE '\\'"] * len(patterns))
+            where.append(f"({either})")
+            params.extend(patterns)
         if cursor_id:
             cursor = self._conn().execute(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND user = ?",

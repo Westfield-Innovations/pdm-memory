@@ -1028,6 +1028,7 @@ class EventLog:
                 "the server has no route that lists who is in a field."
             )
         from pdm_memory.core.field_scoped_retrieval import FieldScopedRetrievalEngine
+        from pdm_memory.core.record_ids import asked_ids
         from pdm_memory.core.retrieval import RetrievalEngine
         from pdm_memory.storage.events import utc_now
 
@@ -1044,7 +1045,9 @@ class EventLog:
 
         page_size = max(500, candidate_limit)
 
-        def load(tag_any: list[str] | None) -> list[SignatureRecord]:
+        def load(
+            tag_any: list[str] | None, fact_any: list[str] | None = None
+        ) -> list[SignatureRecord]:
             kept: list[SignatureRecord] = []
             cursor_id: str | None = None
             while len(kept) < candidate_limit:
@@ -1055,6 +1058,7 @@ class EventLog:
                     limit=page_size,
                     min_pressure=min_pressure,
                     tag_any=tag_any,
+                    fact_any=fact_any,
                     cursor_id=cursor_id,
                 )
                 kept.extend(
@@ -1072,7 +1076,15 @@ class EventLog:
             return kept[:candidate_limit]
 
         cue_words = RetrievalEngine._cue_words(query) if query else []
-        records = load(cue_words or None)
+        ids = sorted(asked_ids(query))
+        # The asked record's facts, then tag matches, then facts that only say
+        # the word: none of them is crowded out by the ones before.
+        found = [load(None, ids), load(ids)] if ids else []
+        found.append(load(cue_words or None))
+        if cue_words:
+            found.append(load(None, cue_words))
+        records = list({record.id: record for part in found for record in part}.values())
+        records = records[:candidate_limit]
         if cue_words and len(records) < min(candidate_limit, 500):
             # Every match stays; other facts only fill the places left over.
             by_id = {record.id: record for record in records}

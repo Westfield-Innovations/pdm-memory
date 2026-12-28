@@ -33,6 +33,7 @@ Wrapper (zero-config LLM integration):
 from __future__ import annotations
 
 import builtins
+import inspect
 import itertools
 import logging
 import math
@@ -76,6 +77,7 @@ from pdm_memory.core.math import (
     resolve_memory_shape,
     weight_of,
 )
+from pdm_memory.core.record_ids import asked_ids, names_any
 from pdm_memory.core.retrieval import (
     DEFAULT_DIVERSITY_BIAS,
     THETA_BASE_DEFAULT,
@@ -109,6 +111,7 @@ from pdm_memory.models import (
     Trajectory,
 )
 from pdm_memory.storage.base import BaseStorage
+from pdm_memory.storage.schema import tag_words
 from pdm_memory.types import (
     HookEvent,
     PostRecallHook,
@@ -999,30 +1002,111 @@ class Memory:
         as_of = resumed_at or as_of or datetime.now(tz=timezone.utc)
         page_size = max(1, page_size)
         words = RetrievalEngine._cue_words(cue) if cue else []
+        ids = asked_ids(cue)
+        # A store written before ``fact_any`` is searched by tags, as before.
+        by_text = "fact_any" in inspect.signature(self._storage.list).parameters
 
-        def pages(tags: builtins.list[str] | None, cursor: str | None):
+        def fetch(
+            tags: builtins.list[str] | None,
+            cursor: str | None,
+            text: builtins.list[str] | None = None,
+        ):
             while True:
                 batch = self._storage.list(
                     user=self._user, limit=page_size, min_pressure=min_pressure,
                     drawer=area, cursor_id=cursor, tag_any=tags, min_carried=theta,
+                    **({"fact_any": text} if text else {}),
                 )
                 yield from batch
                 if len(batch) < page_size:
                     return
                 cursor = batch[-1].id
 
+        downloaded: builtins.list[SignatureRecord] = []
+        source = fetch(None, None)
+
+        def scan():
+            """Every row over the gate in order, each downloaded once per question."""
+            for place in itertools.count():
+                if place == len(downloaded):
+                    rec = next(source, None)
+                    if rec is None:
+                        return
+                    downloaded.append(rec)
+                yield downloaded[place]
+
+        def pages_of_scan(
+            tags: builtins.list[str] | None,
+            cursor: str | None,
+            text: builtins.list[str] | None = None,
+        ):
+            # A cursor whose row is gone starts over: a repeat is better than a gap.
+            if cursor and any(rec.id == cursor for rec in scan()):
+                rows = itertools.islice(
+                    itertools.dropwhile(lambda rec: rec.id != cursor, scan()), 1, None
+                )
+            else:
+                rows = scan()
+            wanted = set(tags or ())
+            for rec in rows:
+                if wanted and not wanted & set(tag_words(rec.intent_tags)):
+                    continue
+                fact = (rec.compressed_fact or "").lower()
+                if text and not any(word in fact for word in text):
+                    continue
+                yield rec
+
+        # A store that filters after downloading would download its list again for
+        # each route below.
+        pages = pages_of_scan if getattr(self._storage, "filters_locally", False) else fetch
+
         # Too few tagged rows over the gate: the whole scope joins, tagged rows first.
         probe: builtins.list[SignatureRecord] = []
-        if words and phase in (None, "P", "L"):
+        if words and phase in (None, "N", "I", "P", "L"):
             probe = list(itertools.islice(pages(words, None), LISTING_MIN))
-        listing = not words or phase in ("P", "L") or (phase is None and len(probe) < LISTING_MIN)
+        listing = not words or phase in ("P", "L") or (
+            phase in (None, "N", "I") and len(probe) < LISTING_MIN
+        )
         routes = ([ROUTE_TAGS] if words else []) + ([ROUTE_AREA] if area else [])
         if listing:
             routes.append(ROUTE_LISTING)
 
+        def in_text(rec: SignatureRecord) -> bool:
+            return by_text and names_any(rec.compressed_fact or "", (), ids)
+
+        def by_tag(rec: SignatureRecord) -> bool:
+            return bool(ids & set(tag_words(rec.intent_tags)))
+
+        def named_rows():
+            """Rows naming the asked record, before any limit can fill up with others."""
+            if by_text and phase in (None, "N"):
+                yield from (("N", r) for r in pages(None, after, sorted(ids)) if in_text(r))
+            yield from (
+                ("I", r)
+                for r in pages(sorted(ids), after if phase == "I" else None)
+                if by_tag(r) and not in_text(r)
+            )
+
         def stream():
+            if ids and phase in (None, "N", "I"):
+                yield from named_rows()
+            for step, rec in other_rows():
+                if not (in_text(rec) or by_tag(rec)):
+                    yield step, rec
+
+        def other_rows():
             if not listing:
-                yield from (("T", r) for r in pages(words, after))
+                if phase != "F":
+                    start_after = after if phase == "T" else None
+                    yield from (("T", r) for r in pages(words, start_after))
+                # Many rows carry the tag; one that only says the word still counts.
+                if by_text:
+                    first_words = set(words[:32])
+                    yield from (
+                        ("F", r)
+                        for r in pages(None, after if phase == "F" else None, words)
+                        if not first_words & set(tag_words(r.intent_tags))
+                    )
                 return
             if phase != "L":
                 ids = [r.id for r in probe]
@@ -2860,7 +2944,7 @@ def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]
         parsed = datetime.fromisoformat(as_of)
     except ValueError:
         parsed = None
-    if parsed is None or phase not in ("T", "P", "L") or not last:
+    if parsed is None or phase not in ("N", "I", "T", "F", "P", "L") or not last:
         raise ValueError("Not a continuation this memory wrote.")
     return parsed, phase, last
 
