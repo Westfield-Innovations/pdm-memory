@@ -46,6 +46,7 @@
 - Fix: a question about a numbered record ("job 7718") now finds that record's
   facts first, however many other facts compete, and leaves out facts about
   other records. An id counts as a whole number: 7718 does not match 77180.
+  "JOB-7718" and "WO-7718" are read the same way.
 - Fix: with 50 or more facts under a tag, recall looked at tagged facts only. A
   fact that says the word without carrying the tag is now found as well.
 - Storage: `list` and `list_for_field` take `fact_any`, which keeps rows whose

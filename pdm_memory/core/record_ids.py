@@ -12,7 +12,7 @@ from collections.abc import Collection
 
 _NOUN = (
     r"(?:jobs?|work\s+orders?|orders?|invoices?|tickets?|trailers?|trucks?|units?|"
-    r"loads?|visits?|shipments?|vehicles?|"
+    r"loads?|visits?|shipments?|vehicles?|wo|po|inv|tkt|"
     r"причеп\w*|замовлен\w*|рахун\w*|заявк\w*|прицеп\w*|заказ\w*|сч[её]т\w*)"
 )
 _MEASURE = (
@@ -20,8 +20,10 @@ _MEASURE = (
     r"dollars?|usd|eur|uah|годин|хвилин|дн|грн|час|минут|руб)"
 )
 _MORE_IDS = r"(?:\s*(?:,|and|or|&|і|й|та|и|або|или)\s*#?\d{2,}\b)*"
+# "job 7718", "job #7718", "JOB-7718". A dash counts only when it is tight.
+_NUMBER_MARK = r"(?:-|\s*(?:no\.?|number|№|#)?\s*)"
 _NAMED_RE = re.compile(
-    rf"\b{_NOUN}\s*(?:no\.?|number|№|#)?\s*(\d{{2,}}\b{_MORE_IDS})", re.IGNORECASE
+    rf"\b{_NOUN}{_NUMBER_MARK}(\d{{2,}}\b{_MORE_IDS})", re.IGNORECASE
 )
 # A bare number of four digits or more: not a year, an amount, a measure, or part
 # of a longer number.

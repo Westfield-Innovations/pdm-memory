@@ -119,6 +119,9 @@ def test_a_store_without_a_text_filter_still_answers(mem, monkeypatch):
 @pytest.mark.parametrize(
     ("cue", "ids"),
     [
+        ("Status of JOB-7718", {"7718"}),
+        ("Is WO-7718 done?", {"7718"}),
+        ("Call 555-7718", set()),
         ("Who washed trailer 7718?", {"7718"}),
         ("work order #42", {"42"}),
         ("jobs 7718, 7719 and 7720", {"7718", "7719", "7720"}),
