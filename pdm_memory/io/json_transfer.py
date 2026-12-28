@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
@@ -210,10 +211,11 @@ def _revision_key(entry: dict[str, Any]) -> int:
     return revision if isinstance(revision, int) and not isinstance(revision, bool) else 0
 
 
-def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], int, int]:
+def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], list[int], int, int]:
     """Convert website records to SDK-shaped dicts, folding earlier revisions.
 
-    Returns ``(sdk_items, skipped, errors)``. Current records become SDK items;
+    Returns ``(sdk_items, positions, skipped, errors)``, where ``positions`` holds each
+    item's place in *items*. Current records become SDK items;
     superseded ones are skipped after being added to their current record's
     ``metadata["history"]``; anything unusable counts as an error.
     """
@@ -273,7 +275,8 @@ def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], int, int]:
         history = out["metadata"].get("history")
         if history:
             history.sort(key=_revision_key)
-    return [converted[i] for i in sorted(converted)], skipped, errors
+    positions = sorted(converted)
+    return [converted[place] for place in positions], positions, skipped, errors
 
 
 def import_signatures_json(
@@ -303,8 +306,9 @@ def import_signatures_json(
     skipped = 0
     errors = 0
     too_long: list[int] = []
+    positions: Sequence[int] = range(len(raw_items))
     if fmt == "memories":
-        items, skipped, errors = _website_items(raw_items)
+        items, positions, skipped, errors = _website_items(raw_items)
 
     pending_ids: set[str] = set()
     pending_hashes: set[str] = set()
@@ -323,7 +327,7 @@ def import_signatures_json(
         ctx = nullcontext()
 
     with ctx:
-        for position, item in enumerate(items):
+        for position, item in zip(positions, items):
             if not isinstance(item, dict):
                 errors += 1
                 continue
