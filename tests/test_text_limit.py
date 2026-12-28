@@ -227,3 +227,26 @@ def test_backup_restore_keeps_an_old_long_record(tmp_path):
         prepared.commit()
     with Memory(str(tmp_path / "copy.db"), user="u") as copy:
         assert copy._storage.get("old", user="u").compressed_fact == long_text
+
+
+def _model_client(reply):
+    from unittest.mock import MagicMock
+
+    client = MagicMock(spec=["chat"])
+    client.chat.completions.create.return_value = MagicMock(
+        choices=[MagicMock(message=MagicMock(content=reply))]
+    )
+    return client
+
+
+def test_text_over_the_model_limit_is_refused_before_the_call():
+    from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
+
+    client = _model_client("{}")
+    with pytest.raises(TextTooLong) as refusal:
+        AutoSignatureGenerator(client).generate("n" * 2001)
+    assert refusal.value.length == 2001
+    assert "2000" in str(refusal.value) and "nnn" not in str(refusal.value)
+    client.chat.completions.create.assert_not_called()
+    AutoSignatureGenerator(client).generate(" " + "n" * 2000 + " ")
+    client.chat.completions.create.assert_called_once()

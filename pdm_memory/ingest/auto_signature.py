@@ -28,9 +28,12 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from pdm_memory.core.text_limit import MAX_TEXT_LENGTH
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong
 
 logger = logging.getLogger(__name__)
+
+# The model reads the whole text or none of it: a cut one would lose its ending.
+MAX_MODEL_INPUT = 2000
 
 
 GENERATION_PROMPT = """You are a memory compression engine for an AI assistant.
@@ -103,8 +106,18 @@ class AutoSignatureGenerator:
 
         Returns:
             AutoSignatureResult or None on failure.
+
+        Raises:
+            TextTooLong: Over ``MAX_MODEL_INPUT`` characters, before the model is called.
         """
-        prompt = GENERATION_PROMPT + raw_text.strip()[:2000]  # Cap input length
+        source_text = raw_text.strip()
+        if len(source_text) > MAX_MODEL_INPUT:
+            raise TextTooLong(
+                f"This text is {len(source_text)} characters; the model reads at most "
+                f"{MAX_MODEL_INPUT}. Nothing was saved.",
+                len(source_text),
+            )
+        prompt = GENERATION_PROMPT + source_text
 
         try:
             if self._provider == "openai":

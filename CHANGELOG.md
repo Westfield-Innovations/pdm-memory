@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: with an LLM client, only the first 2,000 characters of a text reached
+  the model, and the result was saved as if it covered the whole text. A longer
+  text is now refused with `TextTooLong` before the model is called; in row or
+  CSV ingest that row counts in `errors`.
 - Fix: parts of a split event are matched by their place in the event, not by
   their text, so an event that repeats a part or shares one with another event
   keeps all of its parts.
