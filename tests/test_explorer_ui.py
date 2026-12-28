@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -87,3 +90,29 @@ class TestExplorerAPI:
         assert body["latest"] is not None
         assert "torsion_score" in body["latest"]
         assert "explanation" in body["latest"]
+
+
+class TestExplorerRunsNoInjectedScript:
+    def test_only_the_pages_own_script_may_run(self, client: TestClient) -> None:
+        for path in ("/", "/static/index.html"):
+            res = client.get(path)
+            policy = res.headers["content-security-policy"]
+            script_src = re.search(r"script-src ([^;]*)", policy).group(1)
+            (script,) = re.findall(r"<script>(.*?)</script>", res.text, re.DOTALL)
+            # A browser reads CRLF as LF before it hashes.
+            digest = hashlib.sha256(script.replace("\r\n", "\n").encode()).digest()
+            assert f"'sha256-{base64.b64encode(digest).decode()}'" in script_src
+            assert "unsafe-inline" not in script_src
+
+    def test_every_value_in_a_template_with_html_is_escaped(self) -> None:
+        page = STATIC_DIR.joinpath("index.html").read_text(encoding="utf-8")
+        script = page[page.index("<script>") :]
+        safe = re.compile(
+            r"esc\(|Number\(|drawerColor\(|i$|tags \|\| '"  # tags: joined from escaped parts
+            r"|d\.torsion_status === \"torsion\" \?|\(r\.explanation \|\| \"\"\)\.length"
+        )
+        markup = [t for t in re.findall(r"`[^`]*`", script) if re.search(r"<\w", t)]
+        assert len(markup) >= 6
+        for template in markup:
+            for value in re.findall(r"\$\{((?:[^{}]|\{[^{}]*\})*)\}", template):
+                assert safe.match(value.strip()), f"{value!r} goes into the page unescaped"

@@ -2168,6 +2168,7 @@ class Memory:
         llm_client: Any | None = None,
         batch_size: int = 50,
         on_progress: Any | None = None,
+        llm_model: str | None = None,
     ) -> dict[str, int]:
         """
         Ingest legacy data into PDM memory.
@@ -2183,10 +2184,15 @@ class Memory:
                          If None, raw text ingestion is used.
             batch_size:  Records per processing batch (Task 3.3).
             on_progress: Optional callback(processed: int, total: int).
+            llm_model:   Model for ``llm_client``. Default: a small one per provider.
 
         Returns:
             Dict with keys: saved, skipped, errors, plus ``blocked`` (rows a
             filter refused) when the memory has filters.
+
+        Raises:
+            SignatureModelError: The provider refuses the model or the key. The
+                import stops there; rows before that one are already saved.
         """
         from pdm_memory.ingest.batch import BatchProcessor
         from pdm_memory.ingest.ingester import DataIngester
@@ -2196,6 +2202,7 @@ class Memory:
             user=self._user,
             mapping=mapping,
             llm_client=llm_client,
+            llm_model=llm_model,
             check=self._check_filters if self._filters else None,
         )
         processor = BatchProcessor(batch_size=batch_size)

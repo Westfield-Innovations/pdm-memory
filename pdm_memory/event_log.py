@@ -238,6 +238,7 @@ class EventLog:
         *,
         llm_client: Any | None = None,
         force: bool = False,
+        llm_model: str | None = None,
     ) -> list[SignatureRecord]:
         """
         Turn one event's own text into a signature, checked and linked.
@@ -263,7 +264,9 @@ class EventLog:
         wraps ``pdm_memory.ingest.auto_signature.AutoSignatureGenerator``
         to compress *text* into a fact; omitted, *text* itself becomes the
         signature verbatim — the same "raw text ingestion" fallback
-        ``Memory.ingest`` uses when it has no LLM client either.
+        ``Memory.ingest`` uses when it has no LLM client either. ``llm_model``
+        picks the client's model; one the provider refuses raises
+        ``SignatureModelError``.
 
         Idempotent by default: an event that already has signatures returns
         them rather than extracting a second one. ``force=True`` extracts
@@ -308,7 +311,7 @@ class EventLog:
         if llm_client is not None:
             from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
 
-            result = AutoSignatureGenerator(llm_client).generate(text)
+            result = AutoSignatureGenerator(llm_client, model=llm_model).generate(text)
             if result is None:
                 return []
             compressed_fact = result.compressed_fact

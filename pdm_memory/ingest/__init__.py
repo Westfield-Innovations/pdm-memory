@@ -3,8 +3,8 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """pdm_memory.ingest package."""
-from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
+from pdm_memory.ingest.auto_signature import AutoSignatureGenerator, SignatureModelError
 from pdm_memory.ingest.batch import BatchProcessor
 from pdm_memory.ingest.ingester import DataIngester
 
-__all__ = ["AutoSignatureGenerator", "BatchProcessor", "DataIngester"]
+__all__ = ["AutoSignatureGenerator", "BatchProcessor", "DataIngester", "SignatureModelError"]

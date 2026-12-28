@@ -204,6 +204,23 @@ class SQLiteDriver(BaseStorage):
         row = self._conn().execute(query, (memory_id, user)).fetchone()
         return mapping_to_record(row) if row else None
 
+    @contextmanager
+    def _saving(self) -> Generator[Any]:
+        """
+        The connection for one write: saved whole, or undone when anything fails.
+
+        Without the rollback the failed write stays open and keeps the write lock
+        from every other connection. Inside ``transaction()`` that block decides.
+        """
+        conn = self._conn()
+        try:
+            yield conn
+            self._commit_if_idle(conn)
+        except BaseException:
+            if getattr(self._local, "txn_depth", 0) == 0:
+                conn.rollback()
+            raise
+
     def _commit_if_idle(self, conn: sqlite3.Connection) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:
             conn.commit()
@@ -263,66 +280,65 @@ class SQLiteDriver(BaseStorage):
         text_hash = hashlib.sha256(text.encode()).hexdigest()
         stored_text = text if self.store_raw else f"[HASH:{text_hash}]"
 
-        conn = self._conn()
-        conn.execute(
-            """
-            INSERT INTO pdm_signatures (
-                id, user, compressed_fact, compressed_fact_hash, source,
-                p_magnitude, t_persistence, phase_privilege, effective_spike,
-                intent_tags, question_regime, domain, drawer_domain,
-                retrieval_count, last_retrieved, created_at,
-                validation_prediction_total, validation_prediction_correct,
-                decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
-                is_deleted, idempotency_key, validation_status,
-                direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
-            ) VALUES (
-                ?, ?, ?, ?, ?,
-                ?, ?, ?, ?,
-                ?, ?, ?, ?,
-                ?, ?, ?,
-                ?, ?,
-                ?, ?, ?, ?, ?,
-                ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?
+        with self._saving() as conn:
+            conn.execute(
+                """
+                INSERT INTO pdm_signatures (
+                    id, user, compressed_fact, compressed_fact_hash, source,
+                    p_magnitude, t_persistence, phase_privilege, effective_spike,
+                    intent_tags, question_regime, domain, drawer_domain,
+                    retrieval_count, last_retrieved, created_at,
+                    validation_prediction_total, validation_prediction_correct,
+                    decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
+                    is_deleted, idempotency_key, validation_status,
+                    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    sig.id,
+                    sig.user,
+                    stored_text,
+                    text_hash,
+                    sig.source,
+                    sig.p_magnitude,
+                    sig.t_persistence,
+                    sig.phase_privilege,
+                    sig.effective_spike,
+                    json.dumps(sig.intent_tags),
+                    sig.question_regime,
+                    sig.domain,
+                    sig.drawer_domain,
+                    sig.retrieval_count,
+                    sig.last_retrieved.isoformat() if sig.last_retrieved else None,
+                    (sig.created_at or datetime.now(tz=timezone.utc)).isoformat(),
+                    sig.validation_prediction_total,
+                    sig.validation_prediction_correct,
+                    sig.decay_rate,
+                    sig.t_deadline.isoformat() if sig.t_deadline else None,
+                    sig.t_event_at.isoformat() if sig.t_event_at else None,
+                    sig.urgency_rate,
+                    json.dumps(sig.metadata),
+                    1 if sig.is_deleted else 0,
+                    sig.idempotency_key,
+                    sig.validation_status,
+                    *claim_insert_values(sig),
+                ),
             )
-            """,
-            (
-                sig.id,
-                sig.user,
-                stored_text,
-                text_hash,
-                sig.source,
-                sig.p_magnitude,
-                sig.t_persistence,
-                sig.phase_privilege,
-                sig.effective_spike,
-                json.dumps(sig.intent_tags),
-                sig.question_regime,
-                sig.domain,
-                sig.drawer_domain,
-                sig.retrieval_count,
-                sig.last_retrieved.isoformat() if sig.last_retrieved else None,
-                (sig.created_at or datetime.now(tz=timezone.utc)).isoformat(),
-                sig.validation_prediction_total,
-                sig.validation_prediction_correct,
-                sig.decay_rate,
-                sig.t_deadline.isoformat() if sig.t_deadline else None,
-                sig.t_event_at.isoformat() if sig.t_event_at else None,
-                sig.urgency_rate,
-                json.dumps(sig.metadata),
-                1 if sig.is_deleted else 0,
-                sig.idempotency_key,
-                sig.validation_status,
-                *claim_insert_values(sig),
-            ),
-        )
-        write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
-        # Upsert drawer record
-        conn.execute(
-            "INSERT OR IGNORE INTO pdm_drawers (domain, user, description) VALUES (?, ?, ?)",
-            (sig.drawer_domain, sig.user, ""),
-        )
-        self._commit_if_idle(conn)
+            write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
+            # Upsert drawer record
+            conn.execute(
+                "INSERT OR IGNORE INTO pdm_drawers (domain, user, description) VALUES (?, ?, ?)",
+                (sig.drawer_domain, sig.user, ""),
+            )
         logger.debug("[PDM-SQLite] Saved signature %s (P=%.1f)", sig.id, sig.p_magnitude)
         return sig.id
 
@@ -560,13 +576,13 @@ class SQLiteDriver(BaseStorage):
 
         set_clause = ", ".join(f"{col} = ?" for col in prepared)
         values = list(prepared.values()) + [memory_id, user]
-        cur = self._conn().execute(
-            f"UPDATE pdm_signatures SET {set_clause} WHERE id = ? AND user = ?",
-            values,
-        )
-        if cur.rowcount and "intent_tags" in fields:
-            write_tags(self._conn(), [(user, memory_id, fields["intent_tags"])], dialect="sqlite")
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f"UPDATE pdm_signatures SET {set_clause} WHERE id = ? AND user = ?",
+                values,
+            )
+            if cur.rowcount and "intent_tags" in fields:
+                write_tags(conn, [(user, memory_id, fields["intent_tags"])], dialect="sqlite")
         if cur.rowcount == 0:
             logger.warning(
                 "[PDM-SQLite] update(%s) affected 0 rows (missing or wrong user=%s)",
@@ -592,10 +608,10 @@ class SQLiteDriver(BaseStorage):
         if expect_verdict is not None:
             where += " AND verdict = ?"
             params.append(expect_verdict)
-        cur = self._conn().execute(
-            f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
+            )
         return cur.rowcount > 0
 
     def update_batch(
@@ -692,25 +708,23 @@ class SQLiteDriver(BaseStorage):
         return results
 
     def delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            "UPDATE pdm_signatures SET is_deleted = 1 WHERE id = ? AND user = ? AND is_deleted = 0",
-            (memory_id, user),
-        )
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                "UPDATE pdm_signatures SET is_deleted = 1 WHERE id = ? AND user = ? AND is_deleted = 0",
+                (memory_id, user),
+            )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            "DELETE FROM pdm_signatures WHERE id = ? AND user = ?",
-            (memory_id, user),
-        )
-        conn.execute(
-            "DELETE FROM pdm_links WHERE user = ? AND (pressure_id = ? OR neighbor_id = ?)",
-            (user, memory_id, memory_id),
-        )
-        conn.execute("DELETE FROM pdm_tags WHERE pressure_id = ? AND user = ?", (memory_id, user))
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                "DELETE FROM pdm_signatures WHERE id = ? AND user = ?",
+                (memory_id, user),
+            )
+            conn.execute(
+                "DELETE FROM pdm_links WHERE user = ? AND (pressure_id = ? OR neighbor_id = ?)",
+                (user, memory_id, memory_id),
+            )
+            conn.execute("DELETE FROM pdm_tags WHERE pressure_id = ? AND user = ?", (memory_id, user))
 
     def list(
         self,
@@ -761,13 +775,13 @@ class SQLiteDriver(BaseStorage):
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         if not rows:
             return 0
-        cur = self._conn().cursor()
-        cur.executemany(
-            "INSERT OR IGNORE INTO pdm_links (user, pressure_id, neighbor_id, kind, status_at_write, "
-            "v_at_write, written_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [link_insert_row(user, link) for link in rows],
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.cursor()
+            cur.executemany(
+                "INSERT OR IGNORE INTO pdm_links (user, pressure_id, neighbor_id, kind, status_at_write, "
+                "v_at_write, written_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [link_insert_row(user, link) for link in rows],
+            )
         return max(0, cur.rowcount)
 
     def links(
@@ -795,11 +809,11 @@ class SQLiteDriver(BaseStorage):
     def save_coverage_gap(
         self, user: str, source: str, gap_from: datetime, gap_to: datetime
     ) -> int:
-        self._conn().execute(
-            "INSERT INTO pdm_coverage_gaps (user, source, gap_from, gap_to) VALUES (?, ?, ?, ?)",
-            (user, source, gap_from.isoformat(), gap_to.isoformat()),
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            conn.execute(
+                "INSERT INTO pdm_coverage_gaps (user, source, gap_from, gap_to) VALUES (?, ?, ?, ?)",
+                (user, source, gap_from.isoformat(), gap_to.isoformat()),
+            )
         return 0  # Memory.report_coverage_gap amends local verdicts itself
 
     def claims(

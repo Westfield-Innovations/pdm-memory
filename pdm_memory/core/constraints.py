@@ -15,7 +15,97 @@ _NUMBER_RE = re.compile(
     r"(?P<value>\d[\d,]*(?:\.\d+)?)"
     r"(?:\s*(?P<unit>[A-Za-z%]+))?"
 )
-_PURE_MULTIPLIER_UNITS: frozenset[str] = frozenset({"k", "m"})
+_NEXT_WORD_RE = re.compile(r"\s*([A-Za-z%]+)")
+_MULTIPLIERS: dict[str, float] = {
+    "k": 1e3,
+    "thousand": 1e3,
+    "m": 1e6,
+    "mn": 1e6,
+    "million": 1e6,
+    "bn": 1e9,
+    "billion": 1e9,
+    "trillion": 1e12,
+}
+# Beside a currency sign only: "5 b" and "5 mm" alone are bytes and millimetres.
+_MONEY_MULTIPLIERS: dict[str, float] = _MULTIPLIERS | {"mm": 1e6, "b": 1e9, "t": 1e12}
+_DAY = 86_400.0
+# What each unit measures, and its size in that kind's base unit. A plural "s"
+# is dropped before the lookup; "mW" is the one unit whose case matters.
+_UNITS: dict[str, tuple[str, float]] = {
+    name: (kind, size)
+    for kind, units in {
+        "$": {"usd": 1, "dollar": 1, "buck": 1},
+        "€": {"eur": 1, "euro": 1},
+        "£": {"gbp": 1, "pound": 1},
+        "percent": {"%": 1, "percent": 1},
+        "data": {
+            "byte": 1,
+            "kb": 1e3,
+            "kilobyte": 1e3,
+            "mb": 1e6,
+            "megabyte": 1e6,
+            "gb": 1e9,
+            "gigabyte": 1e9,
+            "tb": 1e12,
+            "terabyte": 1e12,
+            "pb": 1e15,
+            "petabyte": 1e15,
+            "kib": 2**10,
+            "mib": 2**20,
+            "gib": 2**30,
+            "tib": 2**40,
+        },
+        "power": {
+            "mW": 1e-3,
+            "w": 1,
+            "watt": 1,
+            "kw": 1e3,
+            "kilowatt": 1e3,
+            "mw": 1e6,
+            "megawatt": 1e6,
+            "gw": 1e9,
+            "gigawatt": 1e9,
+        },
+        "energy": {"wh": 1, "kwh": 1e3, "mwh": 1e6, "gwh": 1e9},
+        "apparent power": {"va": 1, "kva": 1e3, "mva": 1e6},
+        "time": {
+            "ms": 1e-3,
+            "millisecond": 1e-3,
+            "s": 1,
+            "sec": 1,
+            "second": 1,
+            "min": 60,
+            "minute": 60,
+            "h": 3_600,
+            "hr": 3_600,
+            "hour": 3_600,
+            "day": _DAY,
+            "week": 7 * _DAY,
+            "month": 365 / 12 * _DAY,
+            "year": 365 * _DAY,
+        },
+        "mass": {
+            "mg": 1e-3,
+            "g": 1,
+            "gram": 1,
+            "kg": 1e3,
+            "kilogram": 1e3,
+            "ton": 1e6,
+            "tonne": 1e6,
+        },
+        "length": {
+            "mm": 1e-3,
+            "cm": 1e-2,
+            "meter": 1,
+            "metre": 1,
+            "km": 1e3,
+            "kilometer": 1e3,
+            "kilometre": 1e3,
+        },
+    }.items()
+    for name, size in units.items()
+}
+_MEASURES: frozenset[str] = frozenset(kind for kind, _ in _UNITS.values())
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
 _ONLY_ACTOR_RE = re.compile(r"\bonly\s+([A-Za-z][A-Za-z0-9_.-]*)\b", re.IGNORECASE)
 _ONLY_PARENTHETICAL_ACTOR_RE = re.compile(
@@ -82,6 +172,26 @@ _TOPIC_STOPWORDS: frozenset[str] = frozenset(
     }
     | _LIMIT_CUES
 )
+# After a number these start the next phrase; they do not say what was counted.
+_NOT_A_UNIT: frozenset[str] = _TOPIC_STOPWORDS | {
+    "a",
+    "an",
+    "as",
+    "at",
+    "by",
+    "each",
+    "if",
+    "in",
+    "is",
+    "more",
+    "of",
+    "on",
+    "or",
+    "to",
+    "total",
+    "until",
+    "when",
+}
 _GENERIC_ACTION_WORDS: frozenset[str] = frozenset(
     {
         "approve",
@@ -142,8 +252,9 @@ class ConstraintViolation:
 
 @dataclass(frozen=True, slots=True)
 class _Magnitude:
-    value: float
-    currency: str
+    number: float  # as written, "k" and "million" applied
+    value: float  # the same in the base unit of its kind
+    kind: str  # a key of _MEASURES, the noun it counts, or "" for a bare number
     display: str | None = None
 
 
@@ -402,15 +513,8 @@ def _detect_magnitude_clash(
         return None
 
     limit = limits[0]
-    comparable = [
-        value
-        for value in requested
-        if not limit.currency or not value.currency or value.currency == limit.currency
-    ]
-    if not comparable:
-        return None
-    request = max(comparable, key=lambda value: value.value)
-    if request.value <= limit.value:
+    request = _over_limit(limit, requested)
+    if request is None:
         return None
 
     topic_similarity, shared = _topic_similarity(
@@ -504,30 +608,63 @@ def _required_actor(text: str) -> str | None:
     return actor
 
 
+def _over_limit(limit: _Magnitude, requested: Sequence[_Magnitude]) -> _Magnitude | None:
+    """The largest requested amount over the limit, among those it can be held to."""
+    same_kind = [item for item in requested if item.kind == limit.kind]
+    if same_kind:
+        request = max(same_kind, key=lambda item: item.value)
+        # The margin is for float noise: 12 months is 1 year.
+        return request if request.value > limit.value * (1 + 1e-9) else None
+
+    # Nothing of the same kind: a number without a unit is read in the other's unit.
+    loose = [item for item in requested if _may_share_unit(limit, item)]
+    request = max(loose, key=lambda item: item.number, default=None)
+    return request if request is not None and request.number > limit.number else None
+
+
+def _may_share_unit(limit: _Magnitude, item: _Magnitude) -> bool:
+    if not item.kind:
+        # shortcut: "approve 2000" under a "$500" cap reads as a year and passes;
+        # tell the two apart if rules ever meet bare four-digit amounts.
+        return not (item.number.is_integer() and 1900 <= item.number < 2100)
+    if not limit.kind:
+        return True
+    return limit.kind not in _MEASURES and item.kind not in _MEASURES
+
+
+def _unit(word: str) -> tuple[str, float]:
+    """What a unit word measures and its size; an unknown noun is its own kind."""
+    key = word.casefold()
+    found = _UNITS.get(word) or _UNITS.get(key) or _UNITS.get(key.removesuffix("s"))
+    if found is not None:
+        return found
+    return ("" if key in _NOT_A_UNIT else _stem(key)), 1.0
+
+
 def _magnitudes(text: str) -> list[_Magnitude]:
     values: list[_Magnitude] = []
     for match in _NUMBER_RE.finditer(text):
         raw_number = match.group("value")
-        value = float(raw_number.replace(",", ""))
+        number = float(raw_number.replace(",", ""))
         currency = match.group("currency") or ""
         unit = match.group("unit") or ""
-        unit_key = unit.casefold()
         display: str | None = None
 
-        if currency:
-            values.append(_Magnitude(value=value, currency=currency, display=None))
-            continue
+        multipliers = _MONEY_MULTIPLIERS if currency else _MULTIPLIERS
+        multiplier = multipliers.get(unit.casefold())
+        if multiplier is not None:
+            number *= multiplier
+            end = match.end()
+            following = None if currency else _NEXT_WORD_RE.match(text, end)
+            unit = following.group(1) if following else ""
+            if following and _unit(unit)[0]:
+                end = following.end()
+            display = currency + text[match.start("value") : end]
 
-        if unit_key in _PURE_MULTIPLIER_UNITS:
-            if unit_key == "k":
-                value *= 1_000
-            else:
-                value *= 1_000_000
-            display = f"{raw_number}{unit}"
-        elif unit:
-            display = f"{raw_number} {unit}".strip()
-
-        values.append(_Magnitude(value=value, currency="", display=display))
+        kind, size = (currency, 1.0) if currency else _unit(unit)
+        if display is None and kind and not currency:
+            display = f"{raw_number} {unit}"
+        values.append(_Magnitude(number, number * size, kind, display))
     return values
 
 
@@ -580,23 +717,13 @@ def _stem(token: str) -> str:
 
 
 def _topic_label(shared: set[str], rule_tokens: set[str]) -> str:
-    candidates = shared - {
+    candidates = shared - _UNITS.keys() - _MONEY_MULTIPLIERS.keys() - {
         "anchor",
         "budget",
         "goal",
-        "gw",
-        "kva",
-        "kw",
-        "kwh",
-        "mw",
         "policy",
         "rule",
         "stewardship",
-        "va",
-        "w",
-        "wh",
-        "ms",
-        "kg",
         "c",
         "deg",
         "degree",
@@ -614,8 +741,8 @@ def _format_magnitude(value: _Magnitude) -> str:
     if value.display:
         return value.display
     number = (
-        f"{value.value:,.0f}"
-        if value.value.is_integer()
-        else f"{value.value:,.2f}".rstrip("0").rstrip(".")
+        f"{value.number:,.0f}"
+        if value.number.is_integer()
+        else f"{value.number:,.2f}".rstrip("0").rstrip(".")
     )
-    return f"{value.currency}{number}"
+    return f"{value.kind}{number}"

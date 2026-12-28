@@ -1442,6 +1442,12 @@
 
     const tooltip = document.getElementById("tooltip");
 
+    // Memory text, drawers and tags come from imports and chats: escape them in every template.
+    const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+    }
+
     function setStatus(msg) {
       document.getElementById("status").textContent = msg;
     }
@@ -1469,7 +1475,7 @@
         btn.type = "button";
         btn.className = "chip-btn" + (activeDrawer === drawer ? " active" : "");
         btn.dataset.drawer = drawer;
-        btn.innerHTML = `<span class="dot" style="background:${drawerColor(drawer)}"></span>${drawer}`;
+        btn.innerHTML = `<span class="dot" style="background:${drawerColor(drawer)}"></span>${esc(drawer)}`;
         btn.addEventListener("click", () => setDrawerFilter(drawer));
         rail.appendChild(btn);
       });
@@ -1487,7 +1493,7 @@
         drawers
           .map(
             (d) =>
-              `<div class="legend-row"><span class="swatch" style="background:${drawerColor(d)}"></span> ${d}</div>`
+              `<div class="legend-row"><span class="swatch" style="background:${drawerColor(d)}"></span> ${esc(d)}</div>`
           )
           .join("");
     }
@@ -1620,7 +1626,7 @@
         .slice(0, 5)
         .map(
           (r, i) =>
-            `<div class="tor-item" data-idx="${i}"><span class="kind">[${Number(r.torsion_score).toFixed(2)}] ${r.conflict_kind}</span>${(r.explanation || "").slice(0, 110)}${(r.explanation || "").length > 110 ? "…" : ""}</div>`
+            `<div class="tor-item" data-idx="${i}"><span class="kind">[${Number(r.torsion_score).toFixed(2)}] ${esc(r.conflict_kind)}</span>${esc((r.explanation || "").slice(0, 110))}${(r.explanation || "").length > 110 ? "…" : ""}</div>`
         )
         .join("");
       list.querySelectorAll(".tor-item").forEach((el) => {
@@ -1700,14 +1706,14 @@
 
     function showTooltip(event, d) {
       const tags = (d.tags || [])
-        .map((t) => `<span class="tag">${t}</span>`)
+        .map((t) => `<span class="tag">${esc(t)}</span>`)
         .join("");
       tooltip.innerHTML = `
-        <div class="tt-title">${d.text || ""}</div>
+        <div class="tt-title">${esc(d.text)}</div>
         <div class="tt-row">
           <span class="chip p">P<sub>eff</sub> ${Number(d.p_effective).toFixed(1)}</span>
           <span class="chip p">P<sub>raw</sub> ${Number(d.p_magnitude).toFixed(1)}</span>
-          <span class="chip">${d.drawer || "general"}</span>
+          <span class="chip">${esc(d.drawer || "general")}</span>
           ${d.torsion_status === "torsion" ? '<span class="chip danger">TORSION</span>' : ""}
         </div>
         <div class="tt-tags">${tags || '<span class="tag">no tags</span>'}</div>
@@ -1741,9 +1747,9 @@
       badge.className = "badge " + (d.torsion_status === "torsion" ? "torsion" : "clear");
       document.getElementById("detail-title").textContent = truncateLabel(d.text, 64);
       document.getElementById("detail-meta").innerHTML =
-        `id ${d.id.slice(0, 8)} · <b>${d.drawer}</b> / ${d.domain}<br>` +
+        `id ${esc(d.id.slice(0, 8))} · <b>${esc(d.drawer)}</b> / ${esc(d.domain)}<br>` +
         `P<sub>eff</sub> <b style="color:var(--neon)">${Number(d.p_effective).toFixed(1)}</b>` +
-        ` · P<sub>raw</sub> ${Number(d.p_magnitude).toFixed(1)} · recalls ${d.retrieval_count}`;
+        ` · P<sub>raw</sub> ${Number(d.p_magnitude).toFixed(1)} · recalls ${Number(d.retrieval_count)}`;
       document.getElementById("detail-text").textContent = d.text || "";
       const tags = document.getElementById("detail-tags");
       tags.innerHTML = "";

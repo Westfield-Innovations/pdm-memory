@@ -21,7 +21,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pdm_memory.ingest.auto_signature import AutoSignatureGenerator, claude_text
+
 logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = AutoSignatureGenerator.ANTHROPIC_DEFAULT_MODEL
 
 
 class PDMAnthropicClient:
@@ -38,7 +42,7 @@ class PDMAnthropicClient:
         self,
         anthropic_client: Any,
         memory: Any,
-        model: str = "claude-3-haiku-20240307",
+        model: str = DEFAULT_MODEL,
         max_memory_tokens: int = 1500,
         recall_k: int = 5,
         auto_save: bool = True,
@@ -65,7 +69,7 @@ class PDMAnthropicClient:
         system_prompt: str | None = None,
         recall_k: int | None = None,
         save_reply: bool | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         **anthropic_kwargs: Any,
     ) -> str:
         """
@@ -77,7 +81,7 @@ class PDMAnthropicClient:
             system_prompt: Override the base system prompt.
             recall_k:     Override the number of memories to recall.
             save_reply:   Override whether to save this exchange to memory.
-            max_tokens:   Max tokens for Claude's response.
+            max_tokens:   Max tokens for Claude's response, its thinking included.
             **anthropic_kwargs: Passed to anthropic.messages.create().
 
         Returns:
@@ -105,7 +109,9 @@ class PDMAnthropicClient:
             messages=[{"role": "user", "content": message}],
             **anthropic_kwargs,
         )
-        reply_text = response.content[0].text if response.content else ""
+        reply_text = claude_text(response)
+        if not reply_text:
+            logger.warning("[PDM-Anthropic] No text in the reply (%s)", response.stop_reason)
 
         # Step 4: Save this turn to memory
         if should_save:
@@ -144,7 +150,7 @@ class PDMAnthropicClient:
 def wrap_anthropic(
     api_key: str,
     memory: Any,
-    model: str = "claude-3-haiku-20240307",
+    model: str = DEFAULT_MODEL,
     max_memory_tokens: int = 1500,
     recall_k: int = 5,
     system_prompt: str = "You are a helpful AI assistant.",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 
 from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.storage.postgres_driver import PostgresDriver
@@ -88,6 +89,8 @@ class _FakePostgresConnection:
         self.drawer_rows: list[tuple[object, ...]] = []
         self.commits = 0
         self.rollbacks = 0
+        self.closed = False
+        self.info = SimpleNamespace(transaction_status=SimpleNamespace(name="IDLE"))
 
     def execute(self, sql, params=None):
         param_list = list(params or [])
