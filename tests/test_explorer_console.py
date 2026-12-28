@@ -138,3 +138,47 @@ class TestMemoryDeleteReconcile:
             mid = mem.save("temp", tags=["t"], p_magnitude=30)
             assert mem.delete(mid) is True
             assert mem.delete("missing") is False
+
+
+def _save_pair(console_db: Path, first: str, second: str) -> tuple[str, str]:
+    with Memory(store=str(console_db), user="default") as mem:
+        return (
+            mem.save(first, tags=["valve", "site", "release"]),
+            mem.save(second, tags=["valve", "site", "release"]),
+        )
+
+
+def test_a_merge_that_would_not_fit_keeps_both_notes(client: TestClient, console_db: Path) -> None:
+    first, second = _save_pair(
+        console_db,
+        "Valve nine was inspected. " + "a" * 260,
+        "Valve nine leaked. " + "b" * 260 + " DO NOT RELEASE",
+    )
+    res = client.post(
+        "/api/v1/torsion/resolve",
+        json={"signature_a_id": first, "signature_b_id": second, "use_ai": False},
+    )
+    assert res.status_code == 422
+    assert "limit is 500" in res.json()["detail"]
+    assert "aaaa" not in res.json()["detail"]
+    with Memory(store=str(console_db), user="default") as mem:
+        assert mem._storage.get(first, user="default") is not None
+        assert mem._storage.get(second, user="default") is not None
+
+
+def test_a_model_draft_over_the_limit_is_not_used(monkeypatch) -> None:
+    import httpx
+
+    from pdm_memory.tools.explorer_actions import generate_reconciliation
+
+    class Reply:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"message": {"content": "m" * 501}}
+
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: Reply())
+    text, method = generate_reconciliation("Pump on.", "Pump off.")
+    assert method == "heuristic"
+    assert "Pump on." in text and "Pump off." in text

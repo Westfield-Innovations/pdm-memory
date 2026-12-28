@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: the Explorer's conflict merge cut its generated note to 480 characters
+  and then deleted both originals. It now keeps both notes and says the merged
+  note is too long.
 - Fix: the chat adapters (OpenAI, Anthropic, Gemini, Groq, Ollama) cut each
   message to 500 characters and, with three tags missing, failed on cloud
   stores. They now save the whole text in parts, with three tags and pressure

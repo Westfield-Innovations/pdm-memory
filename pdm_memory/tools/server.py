@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong
 from pdm_memory.memory import Memory
 from pdm_memory.models import TorsionReport
 from pdm_memory.tools.explorer_actions import (
@@ -307,7 +308,7 @@ def create_app(
             conflict_kind = report.conflict_kind if report else "semantic"
 
             if body.reconciled_text and body.reconciled_text.strip():
-                reconciled = body.reconciled_text.strip()[:500]
+                reconciled = body.reconciled_text.strip()
                 method = "manual"
             else:
                 reconciled, method = generate_reconciliation(
@@ -318,11 +319,20 @@ def create_app(
                     use_ai=body.use_ai,
                 )
 
-            new_id = mem.reconcile_torsion(
-                body.signature_a_id,
-                body.signature_b_id,
-                reconciled,
-            )
+            try:
+                new_id = mem.reconcile_torsion(
+                    body.signature_a_id,
+                    body.signature_b_id,
+                    reconciled,
+                )
+            except TextTooLong as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"The merged note would be {exc.length} characters; the limit is "
+                        f"{MAX_TEXT_LENGTH}. Both notes were kept. Write a shorter merged note."
+                    ),
+                ) from None
             now = datetime.now(tz=timezone.utc)
             new_node = _node_payload(mem, new_id, now)
 
