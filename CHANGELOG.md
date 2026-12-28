@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Connector: `pdm_recall` returns `validation_status`, `support_in_doubt`,
+  `action_status` and `context` for each memory, and says what a null value
+  means. `pdm_save` refuses a note over 500 characters with the reason instead
+  of cutting it.
 - Fix: `EventLog.extract_signatures` without a model cut an event's text to 500
   characters. It now splits the text into linked signatures (metadata `part`
   and `parts`), saved together or not at all, and raises `TextTooLong` over 20
