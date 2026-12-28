@@ -152,14 +152,14 @@ def calculate_v(correct: int, total: int) -> float:
     Validation Coefficient with Laplace smoothing.
     V = (correct + 1) / (total + 2)
 
-    Range: 0.33 (no history) → approaching 1.0 (perfect accuracy).
+    0.5 with no history; approaches 1.0 when always correct, 0 when always wrong.
 
     Args:
         correct: Number of correct predictions.
         total:   Total predictions made.
 
     Returns:
-        V in [0.33, 1.0].
+        V between 0 and 1.
     """
     return round((correct + 1) / (total + 2), 6)
 
@@ -203,7 +203,7 @@ def calculate_p_effective(
 
     Args:
         p_magnitude:  Raw stored pressure (0–100).
-        v:            Validation coefficient (Laplace, 0.33–1.0).
+        v:            Validation coefficient (Laplace, between 0 and 1).
         decay_factor: Exponential decay (0=fresh, 1=fully decayed).
         intent_weight: Tag-query match weight (0.8–1.0).
         quality:      Signal quality score (0–1), default 0.80.

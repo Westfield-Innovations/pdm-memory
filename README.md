@@ -656,6 +656,8 @@ client = wrap_anthropic(api_key="sk-ant-...", memory=mem)
 reply = client.chat("What units should I use?")
 ```
 
+The default model is `claude-haiku-5-5`; pass `model=` for another. `mem.ingest(..., llm_client=client, llm_model=...)` does the same for imports.
+
 ### Manual Control
 
 ```python

@@ -19,6 +19,23 @@
   come back empty. It now applies the field while loading, and
   `candidate_limit` counts facts the field may see. Local stores only; a cloud
   store raises `RuntimeError`.
+- Fix: the guard read "$2M" as 2 and compared 2 GB with 500 MB as 2 with 500.
+  It now applies k/M/B to money, compares units of one kind by size, and does
+  not compare different kinds, or a year with money.
+- Fix: PDM Explorer ran HTML found in memory text, drawers and conflict
+  explanations. Values are escaped, and a Content-Security-Policy lets only the
+  page's own script and d3 run.
+- Fix: a failed write left its transaction open, so later Postgres calls failed
+  and other SQLite connections got "database is locked". It is now rolled back.
+- Fix: saving with the `idempotency_key` of a deleted memory raised an integrity
+  error. A deleted memory no longer holds its key; the index is upgraded on open.
+- Fix: the Postgres driver reconnects after the server closes its connection.
+- Fix: the default Anthropic model was retired. It is now `claude-haiku-5-5`, and
+  thinking blocks before the text are skipped. The default `max_tokens` is 4096
+  for `chat` and 2048 for signatures, because thinking counts toward it.
+- `Memory.ingest` and `EventLog.extract_signatures` take `llm_model`, and raise
+  `SignatureModelError` when the provider refuses the model or key (401, 403,
+  404). Before, the rows were skipped without an error.
 
 ## 0.3.1
 

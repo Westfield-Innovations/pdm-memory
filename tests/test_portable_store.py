@@ -54,7 +54,7 @@ NEXT_VERSION = THIS_VERSION + 1
 # SHA-256 of the schema of a new store, by STORE_SCHEMA_VERSION.
 SCHEMA_FINGERPRINTS = {
     1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb",
-    2: "0c68193df22a49da34ef6ead4df0620f2a75da0d726b72bf5dffb97dbfafd925",
+    2: "d1d7f7ac6757f8e3fa4e404eb131550b312f4be9ee744bd6b1e1eea678d3cee9",
 }
 
 
