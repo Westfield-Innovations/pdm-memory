@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: extracting one event several times at once on Postgres saved its facts
+  more than once. The event is now locked while its facts are saved.
 - Fix: a model answer that is not JSON is no longer written to the log; only its
   length is.
 - Fix: with an LLM client, only the first 2,000 characters of a text reached

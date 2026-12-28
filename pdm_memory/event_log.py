@@ -345,11 +345,15 @@ class EventLog:
         with ctx:
             # A part belongs to its event, so it is matched by its place there and never
             # by its text alone: another event's equal part keeps its own link. Read
-            # inside the transaction, so a second extraction sees the first one's parts.
+            # under the event's lock, so a second extraction sees the first one's parts.
+            self._storage.lock_source_event(event_id)
+            present = self._storage.signatures_for_event(event_id, user=self._user)
+            if present and not force:
+                return present
             held = (
                 {
                     (rec.metadata.get("part"), rec.metadata.get("parts"), _stored_hash(rec))
-                    for rec in self._storage.signatures_for_event(event_id, user=self._user)
+                    for rec in present
                 }
                 if split
                 else set()
