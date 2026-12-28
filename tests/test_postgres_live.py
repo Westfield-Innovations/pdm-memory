@@ -378,6 +378,25 @@ class TestBackupFromPostgres:
         assert records(tmp_path / "again.pdmbackup") == records(tmp_path / "pg.pdmbackup")
 
 
+class TestListByTextOnPostgres:
+    def test_text_in_any_case_and_literal_wildcards(self, driver, user):
+        texts = ("Trailer 7718 washed", "Причеп помито", "Load is 50% done", "Load is 500 done")
+        ids = {
+            text: driver.save(SignatureRecord(user=user, compressed_fact=text)) for text in texts
+        }
+        for words, expected in (
+            (["7718"], [texts[0]]),
+            (["причеп"], [texts[1]]),
+            (["50%"], [texts[2]]),
+            (["trailer", "причеп"], [texts[0], texts[1]]),
+        ):
+            for found in (
+                driver.list(user=user, fact_any=words),
+                driver.list_for_field("small", user=user, fact_any=words),
+            ):
+                assert {rec.id for rec in found} == {ids[text] for text in expected}
+
+
 class TestListForFieldOnPostgres:
     def test_the_field_is_applied_in_the_query(self, driver, user):
         here = SignatureRecord(user=user, compressed_fact="valve here", p_magnitude=50)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fix: a question about a numbered record ("job 7718") now finds that record's
+  facts first, however many other facts compete, and leaves out facts about
+  other records. An id counts as a whole number: 7718 does not match 77180.
+- Fix: with 50 or more facts under a tag, recall looked at tagged facts only. A
+  fact that says the word without carrying the tag is now found as well.
+- Storage: `list` and `list_for_field` take `fact_any`, which keeps rows whose
+  text contains any of the given words. A custom store without it still works
+  and is searched by tags. A cloud store is read once per question.
 - A fact can name several things, each with a type (`person`, `organization`,
   `project`, `place`, `artifact`, `other`). `EventLog.ingest` takes `about` as
   a name, a mapping or a list, and returns `fact_entity_ids` when a fact gives

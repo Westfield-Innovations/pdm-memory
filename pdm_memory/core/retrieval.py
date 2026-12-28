@@ -44,6 +44,7 @@ from pdm_memory.core.math import (
     infer_regime,
     weight_of,
 )
+from pdm_memory.core.record_ids import about_other_record, asked_ids, is_broad, names_any
 from pdm_memory.core.signature import MemoryHit, SignatureRecord
 from pdm_memory.models import AlignmentReport, TorsionReport
 
@@ -359,6 +360,10 @@ class RetrievalEngine:
 
         # Infer domain/regime from query if not specified
         query_tags = self._cue_words(query) if query else []
+        ids = asked_ids(query)
+        one_record = bool(ids) and not is_broad(query)
+        named: set[str] = set()
+        off_topic: set[str] = set()
         effective_domain = domain or (infer_domain(query_tags) if query_tags else None)
         effective_regime = regime or (infer_regime(query_tags) if query_tags else None)
 
@@ -367,6 +372,10 @@ class RetrievalEngine:
             # only what clears it (PDM v1.9 change 2).
             p_eff, v, decay = weight_of(rec, now)
             if p_eff < theta_eff:
+                continue
+            fact = rec.compressed_fact or ""
+            is_named = bool(ids) and names_any(fact, rec.intent_tags or [], ids)
+            if one_record and not is_named and about_other_record(fact):
                 continue
             i_weight = calculate_intent_weight(rec.intent_tags, query)
             e_temporal, is_urgent = self._temporal_energy(rec, now)
@@ -382,9 +391,14 @@ class RetrievalEngine:
                 target_pressure,
             )
 
-            if not coupling.is_coupled:
-                continue
-            if query_tags and self._semantic_query_overlap(rec, query_tags) < 0.12:
+            # The record's own facts stay whatever words they use; the ones that
+            # share the question's words come first.
+            shares_words = not query_tags or self._semantic_query_overlap(rec, query_tags) >= 0.12
+            if is_named:
+                named.add(rec.id)
+                if not shares_words:
+                    off_topic.add(rec.id)
+            elif not coupling.is_coupled or not shares_words:
                 continue
             hit = MemoryHit.from_record(
                 rec,
@@ -402,9 +416,9 @@ class RetrievalEngine:
             )
             coupled.append((coupling, hit))
 
-        # Sort: event-window matches first (when query is time-relative),
-        # then coupling × P_eff × (1 + deadline urgency + window boost).
-        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[int, float]:
+        # Sort: facts naming the asked record first, then event-window matches
+        # (when query is time-relative), then coupling × P_eff × (1 + deadline urgency + window boost).
+        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[bool, bool, int, float]:
             coupling, hit = item
             in_window = 1 if self._hit_in_event_window(hit, event_window) else 0
             window_boost = _EVENT_WINDOW_RANK_BOOST if in_window else 0.0
@@ -414,18 +428,13 @@ class RetrievalEngine:
                 * hit.intent_weight
                 * (1.0 + _TEMPORAL_RANK_BOOST * (hit.e_temporal or 0.0) + window_boost)
             )
-            return (in_window, score)
+            return (hit.id in named, hit.id not in off_topic, in_window, score)
 
         coupled.sort(key=_rank_key, reverse=True)
 
-        # Soft filter: if the query named a window and we have in-window hits,
-        # prefer them for top-k; fill remainder from out-of-window by score.
-        if event_window is not None:
-            in_w = [(c, h) for c, h in coupled if self._hit_in_event_window(h, event_window)]
-            out_w = [(c, h) for c, h in coupled if not self._hit_in_event_window(h, event_window)]
-            if in_w:
-                coupled = in_w + out_w
-
+        if named:
+            # A lookup of one record: its facts often share one drawer.
+            diversity_bias = None
         return self._select_with_diversity(coupled, k=k, diversity_bias=diversity_bias)
 
     @staticmethod
