@@ -65,11 +65,10 @@ class TestMemorySaveRecall:
         hits = mem.recall("anything", k=5)
         assert hits == []
 
-    def test_save_text_truncated_at_500(self, mem):
-        long_text = "x" * 600
-        mid = mem.save(long_text, tags=["test", "long", "text"])
-        rec = mem._storage.get(mid, user="test_user")
-        assert len(rec.compressed_fact) == 500
+    def test_save_text_over_500_is_refused(self, mem):
+        with pytest.raises(ValueError, match="600 characters"):
+            mem.save("x" * 600, tags=["test", "long", "text"])
+        assert mem.count() == 0
 
     def test_save_empty_raises(self, mem):
         with pytest.raises(ValueError):

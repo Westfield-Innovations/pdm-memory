@@ -213,7 +213,7 @@ mem = Memory(store="./private.db", user="alice", store_raw=False)
 
 Opt-in passes every write must clear. A filter has a `name` and a
 `check(text)` that returns a `FilterVerdict`; it sees the text exactly as it
-will be stored (stripped, cut to 500 characters).
+will be stored (stripped; text over 500 characters is refused, never cut).
 
 ```python
 from pdm_memory import FilterRefused, FilterVerdict, Memory

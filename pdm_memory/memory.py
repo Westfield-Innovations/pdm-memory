@@ -81,6 +81,7 @@ from pdm_memory.core.retrieval import (
     THETA_BASE_DEFAULT,
     RetrievalEngine,
 )
+from pdm_memory.core.text_limit import require_text_fits
 from pdm_memory.core.signature import (
     REOPENED,
     UNVALIDATED,
@@ -335,7 +336,8 @@ class Memory:
         Only the text you supply is stored — no AI call is made in this method.
 
         Args:
-            text:           The memory content (max 500 chars recommended).
+            text:           The memory content, at most 500 characters. Longer text raises
+                            ``TextTooLong`` and nothing is saved.
             source:         Origin label: "manual", "azus_chat", "csv", etc.
                             Use ``azus_chat`` only for Companion chat extract.
             tags:           Intent tags (3+ recommended for best retrieval;
@@ -369,7 +371,7 @@ class Memory:
         if not text or not text.strip():
             raise ValueError("Memory text cannot be empty.")
 
-        text = text.strip()[:500]
+        text = require_text_fits(text)
         if claim is not None:
             dedupe = False
 
@@ -719,7 +721,7 @@ class Memory:
 
         Args:
             memory_id:   Target signature UUID.
-            text:        New fact text (max 500 chars).
+            text:        New fact text (max 500 chars; longer text is refused).
             tags:        Replacement intent tags (recomputes domain).
             p_magnitude: Refused: P is written only at ingest (PDM v1.9 change 3).
                          Kept so an old call fails with that reason.
@@ -743,7 +745,7 @@ class Memory:
             raise ValueError(f"Memory '{memory_id}' not found for user '{self._user}'")
 
         if text is not None and text.strip():
-            marks = self._check_filters(text.strip()[:500])
+            marks = self._check_filters(require_text_fits(text))
             if marks:
                 metadata = {**(metadata or {}), "filters": marks}
 
@@ -1608,7 +1610,7 @@ class Memory:
 
         if not text:
             raise ValueError("Contrary evidence text cannot be empty.")
-        return text[:500], tags, meta, shape
+        return require_text_fits(text), tags, meta, shape
 
     def delete(self, memory_id: str) -> bool:
 
@@ -1647,9 +1649,9 @@ class Memory:
         rec_b = self._storage.get(signature_b_id, user=self._user)
         if rec_a is None or rec_b is None:
             raise ValueError("One or both signatures not found")
-        text = reconciled_text.strip()[:500]
-        if not text:
+        if not reconciled_text.strip():
             raise ValueError("reconciled_text cannot be empty")
+        text = require_text_fits(reconciled_text)
 
         tags = sorted({t for t in rec_a.intent_tags + rec_b.intent_tags if t})
         drawer = rec_a.drawer_domain or rec_b.drawer_domain or "general"
@@ -2596,7 +2598,7 @@ class Memory:
                 raise ValueError("Memory text cannot be empty.")
             from pdm_memory.storage.schema import encode_compressed_fact
 
-            trimmed = text.strip()[:500]
+            trimmed = require_text_fits(text)
             store_raw = getattr(self._storage, "store_raw", True)
             stored, text_hash = encode_compressed_fact(trimmed, store_raw=store_raw)
             fields["compressed_fact"] = stored

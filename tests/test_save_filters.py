@@ -125,8 +125,16 @@ def test_a_failing_filter_writes_nothing(tmp_path):
 def test_the_filter_sees_the_text_as_stored(tmp_path):
     seen = Seen()
     mem = _mem(tmp_path, seen)
-    mem.save("  " + "a" * 600, tags=TAGS)
+    mem.save("  " + "a" * 500 + "\n", tags=TAGS)
     assert seen.text == "a" * 500
+
+
+def test_a_refused_long_text_never_reaches_the_filter(tmp_path):
+    seen = Seen()
+    mem = _mem(tmp_path, seen)
+    with pytest.raises(ValueError, match="600 characters"):
+        mem.save("a" * 600, tags=TAGS)
+    assert seen.text is None
 
 
 def test_every_filter_runs_and_the_first_refusal_stops_the_save(tmp_path):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `save`, `update`, `update_many`, `apply_contrary_evidence` and
+  `reconcile_torsion` cut a text over 500 characters without saying so, which
+  could drop the end of a note. They now refuse it with `TextTooLong` (a
+  `ValueError`) and save nothing. Outer spaces do not count toward the limit.
 - A fact can name several things, each with a type (`person`, `organization`,
   `project`, `place`, `artifact`, `other`). `EventLog.ingest` takes `about` as
   a name, a mapping or a list, and returns `fact_entity_ids` when a fact gives
