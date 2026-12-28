@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: `EventLog.extract_signatures` without a model cut an event's text to 500
+  characters. It now splits the text into linked signatures (metadata `part`
+  and `parts`), saved together or not at all, and raises `TextTooLong` over 20
+  parts. `EventLog.ingest` refuses a fact text over 500 characters before it
+  writes anything.
 - Fix: `save_many`, `import_json` and row or CSV ingest no longer cut a text
   over 500 characters. They count it in `errors`, and `save_many` and
   `import_json` add `too_long`, the positions of those items, when there are

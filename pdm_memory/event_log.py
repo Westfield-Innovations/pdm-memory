@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import require_text_fits, split_text
 from pdm_memory.storage.event_hash import compute_content_hash
 from pdm_memory.storage.schema import hash_fact_text
 from pdm_memory.storage.events import (
@@ -263,7 +265,11 @@ class EventLog:
         wraps ``pdm_memory.ingest.auto_signature.AutoSignatureGenerator``
         to compress *text* into a fact; omitted, *text* itself becomes the
         signature verbatim — the same "raw text ingestion" fallback
-        ``Memory.ingest`` uses when it has no LLM client either.
+        ``Memory.ingest`` uses when it has no LLM client either. A text over
+        500 characters becomes several linked signatures, split at sentence
+        ends where it can, each with metadata ``part`` and ``parts``. All of
+        them are saved together or not at all, and a text needing more than 20
+        parts raises ``TextTooLong`` before anything is written.
 
         Idempotent by default: an event that already has signatures returns
         them rather than extracting a second one. ``force=True`` extracts
@@ -311,23 +317,35 @@ class EventLog:
             result = AutoSignatureGenerator(llm_client).generate(text)
             if result is None:
                 return []
-            compressed_fact = result.compressed_fact
+            parts = [result.compressed_fact]
             tags = result.intent_tags
             p_magnitude = result.p_magnitude
         else:
-            compressed_fact = text.strip()[:500]
+            parts = split_text(text)  # raises TextTooLong before anything is written
             tags = []
             p_magnitude = 50.0
 
-        if not compressed_fact:
+        parts = [part for part in parts if part]
+        if not parts:
             return []
 
-        memory_id = self._memory.save(
-            compressed_fact, tags=tags, p_magnitude=p_magnitude
-        )
-        self._storage.link_signature(
-            memory_id, source_event_id=event_id, user=self._user
-        )
+        # All parts and their links are one unit: a stop halfway leaves no
+        # partial set, and a rerun finds the event with no signatures.
+        txn = getattr(self._storage, "transaction", None)
+        ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
+        with ctx:
+            for number, part in enumerate(parts, start=1):
+                memory_id = self._memory.save(
+                    part,
+                    tags=tags,
+                    p_magnitude=p_magnitude,
+                    metadata={"part": number, "parts": len(parts)}
+                    if len(parts) > 1
+                    else None,
+                )
+                self._storage.link_signature(
+                    memory_id, source_event_id=event_id, user=self._user
+                )
 
         return self._storage.signatures_for_event(event_id, user=self._user)
 
@@ -388,7 +406,9 @@ class EventLog:
         name-field-and-type rule, an identity. The first name is the fact's
         main subject, the one the signature points at. A name with no type is
         a person. Every ``about`` is checked before anything is written, and
-        a bad one raises ``ValueError`` naming the fact's position.
+        a bad one raises ``ValueError`` naming the fact's position. A fact
+        text over 500 characters raises ``TextTooLong`` before anything is
+        written.
 
         Re-ingesting the same payload reuses the event and re-records nothing:
         the event dedupes on its hash, the mention on its own key.
@@ -404,6 +424,8 @@ class EventLog:
         in different facts, it keeps the first.
         """
         facts = list(facts)  # read more than once, so a generator must not run out
+        for fact in facts:
+            require_text_fits(str(fact.get("text") or ""))  # before any write, local or cloud
         names = [
             _named_things(fact.get("about"), position=position)
             for position, fact in enumerate(facts)
