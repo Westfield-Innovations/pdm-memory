@@ -22,6 +22,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -239,6 +240,15 @@ REINF_BASE: float = 2.0
 # ---------------------------------------------------------------------------
 # Internal result types
 # ---------------------------------------------------------------------------
+
+
+# Finding conflicts reads each text once per pair it is in; kept, it is read once.
+_TEXTS_KEPT = 16_384
+
+
+@lru_cache(maxsize=_TEXTS_KEPT)
+def _tokens(text: str) -> tuple[str, ...]:
+    return tuple(w for w in WORD_PATTERN.findall(text.lower()) if w not in _STOPWORDS)
 
 
 @dataclass
@@ -698,6 +708,15 @@ class RetrievalEngine:
         theta_eff = theta_base * (1.0 - self.alpha * cost)
         return max(self.theta_floor, min(theta_base, theta_eff))
 
+    @staticmethod
+    def _tag_overlap(cue_tags: list[str], sig_tags: list[str]) -> float:
+        if not cue_tags:
+            return 1.0
+        if not sig_tags:
+            return 0.0
+        shared = sum(1 for t in cue_tags if t in sig_tags)
+        return shared / max(len(cue_tags), len(sig_tags))
+
     def _compute_coupling(
         self,
         rec: SignatureRecord,
@@ -712,13 +731,7 @@ class RetrievalEngine:
         cue_tags = [t.lower() for t in query_tags]
 
         # Tag overlap
-        if cue_tags and sig_tags:
-            intersection = sum(1 for t in cue_tags if t in sig_tags)
-            tag_overlap = intersection / max(len(cue_tags), len(sig_tags))
-        elif not cue_tags:
-            tag_overlap = 1.0
-        else:
-            tag_overlap = 0.0
+        tag_overlap = self._tag_overlap(cue_tags, sig_tags)
 
         # Domain match
         if effective_domain is None or (rec.domain or "").lower() == effective_domain.lower():
@@ -776,8 +789,7 @@ class RetrievalEngine:
     @staticmethod
     def _tokenize_query(query: str) -> list[str]:
         """Extract meaningful tokens from a query string for tag matching."""
-        words = WORD_PATTERN.findall(query.lower())
-        return [w for w in words if w not in _STOPWORDS]
+        return list(_tokens(query))
 
     # ------------------------------------------------------------------
     # Torsion / Reverse Resonance
@@ -1249,16 +1261,12 @@ class RetrievalEngine:
         # Reuse TAS tag component: treat A's tags (else tokens) as the "query"
         query_tags = list(tags_a) if tags_a else list(tok_a)
         if query_tags:
-            coupling = self._compute_coupling(
-                b,
-                query_tags=query_tags,
-                p_eff=float(b.p_magnitude or 0.0),
-                p_raw=float(b.p_magnitude or 0.0),
-                effective_domain=(a.domain or None),
-                effective_regime=infer_regime(list(tags_a)) if tags_a else None,
-                target_pressure=float(a.p_magnitude or 50.0),
+            coupling_tag = round(
+                self._tag_overlap(
+                    [t.lower() for t in query_tags], [t.lower() for t in b.intent_tags]
+                ),
+                4,
             )
-            coupling_tag = coupling.tag_overlap
         else:
             coupling_tag = 0.0
         return max(0.0, min(1.0, 0.45 * tag_j + 0.35 * tok_j + 0.20 * coupling_tag))
@@ -1331,11 +1339,11 @@ class RetrievalEngine:
 
         text_blob_a = f"{' '.join(a.intent_tags or [])} {norm_a}".lower()
         text_blob_b = f"{' '.join(b.intent_tags or [])} {norm_b}".lower()
-        for left, right in _ANTONYM_PAIRS:
+        for left, right in _ANTONYM_PAIRS if topic >= 0.35 else ():
             a_has_l, a_has_r = left in text_blob_a, right in text_blob_a
             b_has_l, b_has_r = left in text_blob_b, right in text_blob_b
             crossed = (a_has_l and b_has_r) or (a_has_r and b_has_l)
-            if crossed and topic >= 0.35:
+            if crossed:
                 strength = min(1.0, 0.6 + 0.4 * topic)
                 if strength > best_strength:
                     best_kind, best_strength, best_detail = (
@@ -1475,6 +1483,7 @@ class RetrievalEngine:
                 return f"{base}: reverse resonance on a shared topic."
 
     @staticmethod
+    @lru_cache(maxsize=_TEXTS_KEPT)
     def _normalize_polarity_text(text: str) -> str:
         """Expand contractions / slang so negation tokens become detectable."""
         t = (text or "").lower()
@@ -1499,6 +1508,7 @@ class RetrievalEngine:
         return t
 
     @staticmethod
+    @lru_cache(maxsize=_TEXTS_KEPT)
     def _has_negation(text: str) -> bool:
         """True if text contains an English negation cue after normalization."""
         norm = RetrievalEngine._normalize_polarity_text(text)
