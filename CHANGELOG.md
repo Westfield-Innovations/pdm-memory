@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An event whose text an older version cut keeps that cut note: extracting it
+  again returns the note, and `force=True` adds the full parts beside it.
+  Delete the cut note first to replace it.
 - Fix: extracting one event several times at once on Postgres saved its facts
   more than once. The event is now locked while its facts are saved.
 - Fix: a model answer that is not JSON is no longer written to the log; only its
