@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Saving to a large SQLite store is faster: the duplicate check uses its index
+  instead of reading every active memory.
 - Fix: `apply_contrary_evidence` without `evidence_tags` failed on a cloud
   store, which needs three tags. The evidence now takes its target's tags.
 - Fix: on Postgres a read left its transaction open, so opening a second

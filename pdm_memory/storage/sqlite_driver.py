@@ -481,10 +481,12 @@ class SQLiteDriver(BaseStorage):
 
         return result
 
+    # "+is_deleted" keeps SQLite off the (user, is_deleted) index, which it would
+    # otherwise pick here and read every active row on each save.
     def find_by_hash(self, text_hash: str, user: str = "default") -> SignatureRecord | None:
         row = self._conn().execute(
             "SELECT * FROM pdm_signatures WHERE user = ? AND compressed_fact_hash = ? "
-            "AND is_deleted = 0 LIMIT 1",
+            "AND +is_deleted = 0 LIMIT 1",
             (user, text_hash),
         ).fetchone()
         return mapping_to_record(row) if row else None
@@ -501,7 +503,7 @@ class SQLiteDriver(BaseStorage):
         unique: list[str] = list(dict.fromkeys(cleaned))
         placeholders = ",".join("?" for _ in unique)
         rows = self._conn().execute(
-            f"SELECT * FROM pdm_signatures WHERE user = ? AND is_deleted = 0 "
+            f"SELECT * FROM pdm_signatures WHERE user = ? AND +is_deleted = 0 "
             f"AND compressed_fact_hash IN ({placeholders})",
             [user, *unique],
         ).fetchall()
@@ -518,7 +520,7 @@ class SQLiteDriver(BaseStorage):
     ) -> SignatureRecord | None:
         row = self._conn().execute(
             "SELECT * FROM pdm_signatures WHERE user = ? AND idempotency_key = ? "
-            "AND is_deleted = 0 LIMIT 1",
+            "AND +is_deleted = 0 LIMIT 1",
             (user, idempotency_key.strip()),
         ).fetchone()
         return mapping_to_record(row) if row else None
@@ -534,7 +536,7 @@ class SQLiteDriver(BaseStorage):
         unique: list[str] = list(dict.fromkeys(cleaned))
         placeholders = ",".join("?" for _ in unique)
         rows = self._conn().execute(
-            f"SELECT * FROM pdm_signatures WHERE user = ? AND is_deleted = 0 "
+            f"SELECT * FROM pdm_signatures WHERE user = ? AND +is_deleted = 0 "
             f"AND idempotency_key IN ({placeholders})",
             [user, *unique],
         ).fetchall()

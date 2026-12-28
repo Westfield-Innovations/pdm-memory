@@ -46,3 +46,23 @@ def test_contrary_evidence_takes_the_tags_of_its_target(mem):
     assert set(mem.get(result.evidence_id).intent_tags) == {"gate", "code", "yard"}
     named = mem.apply_contrary_evidence(target, "The keypad is gone", evidence_tags=["keypad"])
     assert mem.get(named.evidence_id).intent_tags == ["keypad"]
+
+
+def test_the_duplicate_check_uses_its_index(mem):
+    conn = mem._storage._conn()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+    mem.save("The gate code is 4411", tags=["gate"], idempotency_key="k1")
+    mem._storage.find_by_hashes(["h1", "h2"], user="shop")
+    mem._storage.find_by_idempotency_keys(["k1", "k2"], user="shop")
+    conn.set_trace_callback(None)
+    checks = [
+        q
+        for q in queries
+        if q.startswith("SELECT * FROM pdm_signatures")
+        and ("compressed_fact_hash" in q or "idempotency_key" in q)
+    ]
+    assert len(checks) >= 3
+    for query in checks:
+        plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
+        assert "idx_pdm_user_fact_hash" in plan or "idx_pdm_user_idempotency" in plan
