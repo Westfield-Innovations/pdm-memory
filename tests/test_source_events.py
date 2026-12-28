@@ -883,8 +883,8 @@ def _part_numbers(facts):
 
 def test_events_that_share_a_part_each_keep_all_their_parts(event_log):
     opening = "Same opening sentence here. " * 17
-    first = opening + "First ending. " * 20
-    second = opening + "Second ending. " * 20
+    first = opening + "first " * 40
+    second = opening + "second " * 40
     event_log.extract_signatures(_record_as(event_log, first, "chat:1:msg:1"), first)
     facts = event_log.extract_signatures(_record_as(event_log, second, "chat:1:msg:2"), second)
     assert _part_numbers(facts) == [(1, 2), (2, 2)]
@@ -897,3 +897,25 @@ def test_an_event_that_repeats_a_part_keeps_every_copy(event_log):
     assert _part_numbers(facts) == [(1, 3), (2, 3), (3, 3)]
     again = event_log.extract_signatures(event_id, text, force=True)
     assert {fact.id for fact in again} == {fact.id for fact in facts}
+
+
+def test_forgotten_parts_can_be_extracted_again(event_log):
+    text = "x" * 1200
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    event_log._memory.delete(facts[0].id)
+    assert len(event_log.extract_signatures(event_id, text, force=True)) == 3
+    for fact in event_log.signatures_for(event_id):
+        event_log._memory.delete(fact.id)
+    again = event_log.extract_signatures(event_id, text)
+    assert _part_numbers(again) == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_simultaneous_extractions_keep_one_set_of_parts(event_log):
+    from concurrent.futures import ThreadPoolExecutor
+
+    text = "x" * 1200
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: event_log.extract_signatures(event_id, text), range(4)))
+    assert _part_numbers(event_log.signatures_for(event_id)) == [(1, 3), (2, 3), (3, 3)]

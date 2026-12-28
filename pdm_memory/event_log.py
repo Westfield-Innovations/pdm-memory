@@ -136,6 +136,14 @@ class PayloadMismatch(ValueError):
     """
 
 
+def _stored_hash(record: SignatureRecord) -> str:
+    """The hash of a stored text, also when the store keeps only the hash."""
+    fact = record.compressed_fact or ""
+    if fact.startswith("[HASH:") and fact.endswith("]"):
+        return fact[len("[HASH:") : -1]
+    return hash_fact_text(fact)
+
+
 class EventLog:
     """Source events, entities and mentions for a ``Memory`` instance."""
 
@@ -335,18 +343,26 @@ class EventLog:
         ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
         split = len(parts) > 1
         with ctx:
+            # A part belongs to its event, so it is matched by its place there and never
+            # by its text alone: another event's equal part keeps its own link. Read
+            # inside the transaction, so a second extraction sees the first one's parts.
+            held = (
+                {
+                    (rec.metadata.get("part"), rec.metadata.get("parts"), _stored_hash(rec))
+                    for rec in self._storage.signatures_for_event(event_id, user=self._user)
+                }
+                if split
+                else set()
+            )
             for number, part in enumerate(parts, start=1):
-                # A part belongs to its event, so it is matched by its place there and
-                # never by its text: another event's equal part keeps its own link.
+                if (number, len(parts), hash_fact_text(part)) in held:
+                    continue
                 memory_id = self._memory.save(
                     part,
                     tags=tags,
                     p_magnitude=p_magnitude,
                     metadata={"part": number, "parts": len(parts)} if split else None,
                     dedupe=not split,
-                    idempotency_key=f"event-part:{event_id}:{number}:{hash_fact_text(part)}"
-                    if split
-                    else None,
                 )
                 self._storage.link_signature(
                     memory_id, source_event_id=event_id, user=self._user
