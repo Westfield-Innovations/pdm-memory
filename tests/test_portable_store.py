@@ -1069,3 +1069,11 @@ def test_the_new_name_of_a_store_is_flushed(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", note)
     create_store(tmp_path / "s", KEY)
     assert tmp_path.stat().st_ino in flushed
+
+
+def test_find_save_does_not_match_a_note_that_only_starts_the_same(store):
+    home = personal(store)
+    with store.use(home) as memory:
+        saved = memory.save("s" * 500, tags=TAGS)
+    assert store.find_save(home, idempotency_key="none", text=" " + "s" * 500) == saved
+    assert store.find_save(home, idempotency_key="none", text="s" * 500 + " DO NOT RELEASE") is None
