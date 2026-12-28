@@ -56,12 +56,12 @@ def test_wrap_groq():
     memory.save.assert_any_call(
         text="What units?",
         source="groq_chat",
-        tags=["conversation", "user_input"],
-        p_magnitude=40.0,
+        tags=["conversation", "user_input", "chat"],
+        p_magnitude=50.0,
     )
     memory.save.assert_any_call(
         text="Response from Groq.",
         source="groq_chat",
-        tags=["conversation", "ai_reply"],
-        p_magnitude=35.0,
+        tags=["conversation", "ai_reply", "chat"],
+        p_magnitude=50.0,
     )

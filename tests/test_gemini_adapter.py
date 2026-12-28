@@ -56,14 +56,14 @@ def test_wrap_gemini_new_sdk():
     memory.save.assert_any_call(
         text="My query",
         source="gemini_chat",
-        tags=["conversation", "user_input"],
-        p_magnitude=40.0,
+        tags=["conversation", "user_input", "chat"],
+        p_magnitude=50.0,
     )
     memory.save.assert_any_call(
         text="This is a Gemini reply.",
         source="gemini_chat",
-        tags=["conversation", "ai_reply"],
-        p_magnitude=35.0,
+        tags=["conversation", "ai_reply", "chat"],
+        p_magnitude=50.0,
     )
 
 

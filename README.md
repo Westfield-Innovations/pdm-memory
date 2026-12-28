@@ -656,6 +656,10 @@ client = wrap_anthropic(api_key="sk-ant-...", memory=mem)
 reply = client.chat("What units should I use?")
 ```
 
+A reply or message over 500 characters is saved whole, split into linked parts
+(metadata `part` and `parts`). If a save fails, `chat()` still returns the reply
+and `client.save_errors` lists what failed for that call.
+
 ### Manual Control
 
 ```python

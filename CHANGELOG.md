@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: the chat adapters (OpenAI, Anthropic, Gemini, Groq, Ollama) cut each
+  message to 500 characters and, with three tags missing, failed on cloud
+  stores. They now save the whole text in parts, with three tags and pressure
+  50, and list failures in `save_errors` (reset on every `chat()`).
 - Cloud store: recall keeps the server's `support_in_doubt` answer for each
   memory (null when an older server omits it). It is never stored or sent back.
 - Connector: `pdm_recall` returns `validation_status`, `support_in_doubt`,
