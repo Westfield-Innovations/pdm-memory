@@ -919,3 +919,14 @@ def test_simultaneous_extractions_keep_one_set_of_parts(event_log):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda _: event_log.extract_signatures(event_id, text), range(4)))
     assert _part_numbers(event_log.signatures_for(event_id)) == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_parts_come_back_in_reading_order(event_log):
+    text = " ".join(f"Item {number} is on the list for the crew today." for number in range(100))
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    assert len(facts) >= 8
+    assert " ".join(fact.compressed_fact for fact in facts) == text
+    again = event_log.extract_signatures(event_id, text)
+    assert [fact.id for fact in again] == [fact.id for fact in facts]
+    assert [fact.id for fact in event_log.signatures_for(event_id)] == [fact.id for fact in facts]

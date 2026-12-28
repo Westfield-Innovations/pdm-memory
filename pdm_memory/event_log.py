@@ -238,8 +238,10 @@ class EventLog:
         return self._storage.list_source_events(user=self._user, limit=limit)
 
     def signatures_for(self, event_id: str) -> list[SignatureRecord]:
+        """An event's signatures, strongest first; the parts of a split text in reading order."""
         self._require_events()
-        return self._storage.signatures_for_event(event_id, user=self._user)
+        found = self._storage.signatures_for_event(event_id, user=self._user)
+        return sorted(found, key=lambda record: record.metadata.get("part") or 0)
 
     def extract_signatures(
         self,
@@ -315,7 +317,7 @@ class EventLog:
             )
 
         if not force:
-            existing = self._storage.signatures_for_event(event_id, user=self._user)
+            existing = self.signatures_for(event_id)
             if existing:
                 return existing
 
@@ -347,7 +349,7 @@ class EventLog:
             # by its text alone: another event's equal part keeps its own link. Read
             # under the event's lock, so a second extraction sees the first one's parts.
             self._storage.lock_source_event(event_id)
-            present = self._storage.signatures_for_event(event_id, user=self._user)
+            present = self.signatures_for(event_id)
             if present and not force:
                 return present
             held = (
@@ -372,7 +374,7 @@ class EventLog:
                     memory_id, source_event_id=event_id, user=self._user
                 )
 
-        return self._storage.signatures_for_event(event_id, user=self._user)
+        return self.signatures_for(event_id)
 
     def _extract_in_cloud(
         self,
