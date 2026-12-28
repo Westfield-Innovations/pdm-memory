@@ -1076,4 +1076,9 @@ def test_find_save_does_not_match_a_note_that_only_starts_the_same(store):
     with store.use(home) as memory:
         saved = memory.save("s" * 500, tags=TAGS)
     assert store.find_save(home, idempotency_key="none", text=" " + "s" * 500) == saved
-    assert store.find_save(home, idempotency_key="none", text="s" * 500 + " DO NOT RELEASE") is None
+    assert (
+        store.find_save(
+            home, idempotency_key="none", text="s" * 500 + " DO NOT RELEASE"
+        )
+        is None
+    )
