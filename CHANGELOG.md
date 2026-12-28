@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `save_many`, `import_json` and row or CSV ingest no longer cut a text
+  over 500 characters. They count it in `errors`, and `save_many` and
+  `import_json` add `too_long`, the positions of those items, when there are
+  any. A model-written fact over 500 characters counts as a failed generation.
 - Fix: `save`, `update`, `update_many`, `apply_contrary_evidence` and
   `reconcile_torsion` cut a text over 500 characters without saying so, which
   could drop the end of a note. They now refuse it with `TextTooLong` (a

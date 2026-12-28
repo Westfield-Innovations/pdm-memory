@@ -81,7 +81,7 @@ from pdm_memory.core.retrieval import (
     THETA_BASE_DEFAULT,
     RetrievalEngine,
 )
-from pdm_memory.core.text_limit import require_text_fits
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong, require_text_fits
 from pdm_memory.core.signature import (
     REOPENED,
     UNVALIDATED,
@@ -448,7 +448,9 @@ class Memory:
 
         Returns:
             Dict with ``saved``, ``skipped``, ``errors`` counts, plus ``blocked``
-            (items a filter refused) when the memory has filters.
+            (items a filter refused) when the memory has filters, and
+            ``too_long`` (positions of items over 500 characters, counted in
+            ``errors``) when there are any.
         """
         from pdm_memory.storage.schema import hash_fact_text
 
@@ -456,6 +458,7 @@ class Memory:
         skipped = 0
         errors = 0
         blocked = 0
+        too_long: list[int] = []
         sigs_to_save: list[SignatureRecord] = []
         seen_idempotency_keys: set[str] = set()
         seen_hashes: set[str] = set()
@@ -466,13 +469,13 @@ class Memory:
         pending_hashes: list[str] = []
         for item in items:
             text = str(item.get("text") or item.get("compressed_fact") or "").strip()
-            if not text:
+            if not text or len(text) > MAX_TEXT_LENGTH:
                 continue
             key = str(item.get("idempotency_key") or "").strip()
             if key:
                 pending_keys.append(key)
             if dedupe:
-                pending_hashes.append(hash_fact_text(text[:500]))
+                pending_hashes.append(hash_fact_text(text))
 
         existing_by_key = (
             self._storage.find_by_idempotency_keys(pending_keys, user=self._user)
@@ -489,11 +492,17 @@ class Memory:
         ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
 
         with ctx:
-            for item in items:
+            for position, item in enumerate(items):
                 try:
                     text = str(item.get("text") or item.get("compressed_fact") or "").strip()
                     if not text:
                         errors += 1
+                        continue
+                    try:
+                        text = require_text_fits(text)
+                    except TextTooLong:
+                        errors += 1
+                        too_long.append(position)
                         continue
 
                     idempotency_key = str(item.get("idempotency_key") or "").strip()
@@ -507,7 +516,7 @@ class Memory:
                         seen_idempotency_keys.add(idempotency_key)
 
                     if dedupe:
-                        fact_hash = hash_fact_text(text[:500])
+                        fact_hash = hash_fact_text(text)
                         if fact_hash in seen_hashes:
                             skipped += 1
                             continue
@@ -525,7 +534,7 @@ class Memory:
 
                 # Outside the per-item guard: a filter that raises is not a pass (see _check_filters).
                 try:
-                    marks = self._check_filters(text[:500])
+                    marks = self._check_filters(text)
                 except FilterRefused:
                     blocked += 1
                     continue
@@ -592,6 +601,8 @@ class Memory:
         result = {"saved": saved, "skipped": skipped, "errors": errors}
         if self._filters:
             result["blocked"] = blocked
+        if too_long:
+            result["too_long"] = too_long
         return result
 
     def export_json(

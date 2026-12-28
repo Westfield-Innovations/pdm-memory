@@ -28,6 +28,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH
+
 logger = logging.getLogger(__name__)
 
 
@@ -166,7 +168,14 @@ class AutoSignatureGenerator:
             except json.JSONDecodeError:
                 return None
 
-        fact = str(data.get("compressed_fact", "")).strip()[:500]
+        fact = str(data.get("compressed_fact", "")).strip()
+        if len(fact) > MAX_TEXT_LENGTH:
+            logger.warning(
+                "[PDM-AutoSig] Model fact is %d characters; the limit is %d",
+                len(fact),
+                MAX_TEXT_LENGTH,
+            )
+            return None
         tags = data.get("intent_tags", [])
         if isinstance(tags, list):
             tags = [str(t).lower().strip() for t in tags if t][:5]

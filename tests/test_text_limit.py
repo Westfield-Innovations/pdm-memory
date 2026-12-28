@@ -118,3 +118,112 @@ def test_long_reconcile_text_keeps_both_originals(mem):
     with pytest.raises(TextTooLong):
         mem.reconcile_torsion(first, second, _long_note())
     assert mem.count() == 2
+
+
+# ---------------------------------------------------------------------------
+# Batches and imports
+# ---------------------------------------------------------------------------
+
+def _long_item() -> dict:
+    return {"text": "a" * 501 + " DO NOT RELEASE", "tags": TAGS}
+
+
+def test_save_many_saves_the_rest(mem):
+    counts = mem.save_many(
+        [
+            {"text": "First budget fact.", "tags": TAGS},
+            _long_item(),
+            {"text": "Second budget fact.", "tags": TAGS},
+        ]
+    )
+    assert (counts["saved"], counts["errors"], counts["too_long"]) == (2, 1, [1])
+    assert mem.count() == 2
+
+
+def test_save_many_has_no_too_long_key_when_all_fit(mem):
+    counts = mem.save_many([{"text": "One fact.", "tags": TAGS}])
+    assert "too_long" not in counts
+
+
+def test_save_many_refuses_before_the_key_check(mem):
+    long_item = {**_long_item(), "idempotency_key": "k1"}
+    mem.save("short", tags=TAGS, idempotency_key="k1")
+    counts = mem.save_many([long_item])
+    assert (counts["errors"], counts["skipped"], counts["saved"]) == (1, 0, 0)
+    assert counts["too_long"] == [0]
+
+
+def test_csv_import_counts_a_long_row(mem, caplog):
+    body = "a" * 501 + " DO NOT RELEASE"
+    content = f"text,tags\nShort fact,budget planning finance\n{body},budget planning finance\n"
+    with caplog.at_level("WARNING"):
+        counts = mem.ingest(content)
+    assert (counts["saved"], counts["errors"]) == (1, 1)
+    assert "516" in caplog.text
+    assert "Row 1" in caplog.text
+    assert "DO NOT RELEASE" not in caplog.text
+    assert "aaaa" not in caplog.text
+
+
+def test_long_model_fact_is_a_failed_generation():
+    import json
+    from unittest.mock import MagicMock
+
+    from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
+
+    reply = json.dumps(
+        {"compressed_fact": "x" * 501, "intent_tags": TAGS, "p_magnitude": 50}
+    )
+    client = MagicMock(spec=["chat"])
+    client.chat.completions.create.return_value = MagicMock(
+        choices=[MagicMock(message=MagicMock(content=reply))]
+    )
+    assert AutoSignatureGenerator(client).generate("some raw text") is None
+
+
+def _write_notes(tmp_path, notes):
+    import json
+
+    path = tmp_path / "notes.json"
+    path.write_text(json.dumps({"records": [{"text": note} for note in notes]}))
+    return path
+
+
+def test_json_import_reports_both_long_notes(mem, tmp_path):
+    prefix = "a " * 250
+    path = _write_notes(tmp_path, [prefix + "first ending", prefix + "second ending", "fine"])
+    counts = mem.import_json(path)
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 0, 2)
+    assert counts["too_long"] == [0, 1]
+
+
+def test_json_import_dry_run_reports_the_same_counts(mem, tmp_path):
+    prefix = "a " * 250
+    path = _write_notes(tmp_path, [prefix + "first ending", prefix + "second ending", "fine"])
+    dry = mem.import_json(path, dry_run=True)
+    assert mem.count() == 0
+    real = mem.import_json(path)
+    assert dry == real
+
+
+def test_json_import_without_long_notes_has_no_too_long_key(mem, tmp_path):
+    counts = mem.import_json(_write_notes(tmp_path, ["fine"]))
+    assert "too_long" not in counts
+
+
+def test_backup_restore_keeps_an_old_long_record(tmp_path):
+    from pdm_memory.core.signature import SignatureRecord
+    from pdm_memory.io.backup import new_recovery_secret
+    from pdm_memory.io.restore import prepare_restore
+
+    secret = new_recovery_secret()
+    long_text = "old " * 150
+    with Memory(str(tmp_path / "src.db"), user="u") as source:
+        source._storage.save(
+            SignatureRecord(id="old", user="u", compressed_fact=long_text, intent_tags=TAGS)
+        )
+        source.backup(tmp_path / "b.pdmbackup", secret)
+    with prepare_restore(tmp_path / "b.pdmbackup", secret, tmp_path / "copy.db") as prepared:
+        prepared.commit()
+    with Memory(str(tmp_path / "copy.db"), user="u") as copy:
+        assert copy._storage.get("old", user="u").compressed_fact == long_text

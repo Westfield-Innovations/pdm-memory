@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH
 from pdm_memory.storage.base import BaseStorage
 from pdm_memory.storage.schema import hash_fact_text
 
@@ -301,6 +302,7 @@ def import_signatures_json(
     saved = 0
     skipped = 0
     errors = 0
+    too_long: list[int] = []
     if fmt == "memories":
         items, skipped, errors = _website_items(raw_items)
 
@@ -321,7 +323,7 @@ def import_signatures_json(
         ctx = nullcontext()
 
     with ctx:
-        for item in items:
+        for position, item in enumerate(items):
             if not isinstance(item, dict):
                 errors += 1
                 continue
@@ -329,6 +331,13 @@ def import_signatures_json(
                 rec = dict_to_record(item, user=user)
                 if not rec.compressed_fact:
                     errors += 1
+                    continue
+                is_hash_only = rec.compressed_fact.startswith("[HASH:") and (
+                    rec.compressed_fact.endswith("]")
+                )
+                if not is_hash_only and len(rec.compressed_fact.strip()) > MAX_TEXT_LENGTH:
+                    errors += 1
+                    too_long.append(position)
                     continue
                 if not rec.id:
                     import uuid
@@ -349,7 +358,7 @@ def import_signatures_json(
                     if fact.startswith("[HASH:") and fact.endswith("]"):
                         text_hash = fact[6:-1]
                     else:
-                        text_hash = hash_fact_text(fact.strip()[:500])
+                        text_hash = hash_fact_text(fact.strip())
                     if (
                         text_hash in pending_hashes
                         or storage.find_by_hash(text_hash, user=user) is not None
@@ -376,6 +385,8 @@ def import_signatures_json(
         "errors": errors,
         "format": fmt,
     }
+    if too_long:
+        result["too_long"] = too_long
     if fmt == "memories":
         result["not_carried"] = list(WEBSITE_NOT_CARRIED)
     return result

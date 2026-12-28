@@ -33,6 +33,7 @@ from typing import Any
 
 from pdm_memory.core.math import calculate_effective_spike, infer_domain
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import require_text_fits
 from pdm_memory.filters import FilterRefused
 from pdm_memory.storage.base import BaseStorage
 
@@ -166,7 +167,7 @@ class DataIngester:
                 logger.debug("[PDM-Ingest] Skipping row with no text: %s", row)
                 return None
 
-        text = str(text).strip()[:500]
+        text = require_text_fits(str(text))
 
         # Extract other fields with defaults
         p_mag = _safe_float(field_map.get("p_magnitude"), default=50.0, min_v=0, max_v=100)
