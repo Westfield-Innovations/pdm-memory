@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cloud store: recall keeps the server's `support_in_doubt` answer for each
+  memory (null when an older server omits it). It is never stored or sent back.
 - Connector: `pdm_recall` returns `validation_status`, `support_in_doubt`,
   `action_status` and `context` for each memory, and says what a null value
   means. `pdm_save` refuses a note over 500 characters with the reason instead

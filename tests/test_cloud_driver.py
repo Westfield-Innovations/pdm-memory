@@ -756,3 +756,27 @@ class TestCloudBatchMethods:
             d, "_get", side_effect=CloudNotFoundError("x", status_code=404)
         ):
             assert d.find_by_hash("a" * 64) is None
+
+
+class TestSupportInDoubt:
+    @pytest.mark.parametrize(
+        "sent, expected", [(True, True), (False, False), (None, None), ("yes", None)]
+    )
+    def test_cloud_record_keeps_support_in_doubt(self, sent, expected):
+        record = CloudDriver._payload_to_record(
+            {"id": "s1", "compressed_fact": "fact", "support_in_doubt": sent}
+        )
+        assert record.support_in_doubt is expected
+
+    def test_cloud_record_without_the_field_is_unknown(self):
+        record = CloudDriver._payload_to_record({"id": "s1", "compressed_fact": "fact"})
+        assert record.support_in_doubt is None
+
+    def test_payload_does_not_send_support_in_doubt(self):
+        record = SignatureRecord(
+            id="s1", compressed_fact="fact", intent_tags=["a", "b", "c"]
+        )
+        record.support_in_doubt = True
+        payload = CloudDriver._record_to_payload(record)
+        assert "support_in_doubt" not in payload
+        assert "support_in_doubt" not in str(payload.get("metadata"))

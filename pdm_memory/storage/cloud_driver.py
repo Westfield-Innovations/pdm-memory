@@ -1770,6 +1770,9 @@ class CloudDriver(BaseStorage):
             or (meta.get("_idempotency_key") if isinstance(meta, dict) else None),
             "validation_status": str(data.get("validation_status") or "UNVALIDATED"),
         }
+        doubt = data.get("support_in_doubt")
+        if isinstance(doubt, bool):
+            kwargs["support_in_doubt"] = doubt
         claim = sdk_bag.get("claim") if isinstance(sdk_bag.get("claim"), dict) else {}
         direction = data.get("direction") or claim.get("direction") or ""
         if direction:

@@ -90,6 +90,10 @@ class SignatureRecord:
     event_time: datetime | None = None
     report_time: datetime | None = None
 
+    # The cloud server's answer for this memory; never stored or sent back.
+    # None when the store did not say.
+    support_in_doubt: bool | None = None
+
     def __post_init__(self) -> None:
         if self.created_at is None:
             self.created_at = datetime.now(tz=timezone.utc)

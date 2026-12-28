@@ -1079,7 +1079,11 @@ class Memory:
         try:
             links = self._storage.links(self._user, [h.id for h in hits], side="out")
         except NotImplementedError:
-            return  # not computed: action_status stays UNVALIDATED
+            # No links here: context stays None. A store may still say whether
+            # the support is in doubt (the cloud server does).
+            for hit in hits:
+                hit.support_in_doubt = records[hit.id].support_in_doubt
+            return
         neighbours = self._storage.get_many(
             list({link.neighbor_id for link in links}), user=self._user
         )
