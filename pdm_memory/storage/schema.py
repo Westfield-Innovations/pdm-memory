@@ -527,6 +527,18 @@ def tag_words(tags: Any) -> list[str]:
     return list(dict.fromkeys(w for w in (str(t).strip().lower() for t in tags or ()) if w))
 
 
+def like_patterns(words: Any) -> list[str]:
+    """``LIKE`` patterns for facts containing any of *words*, at most 32 of them.
+
+    Capitalized too: SQLite ignores case for ASCII letters only.
+    """
+    found = []
+    for word in tag_words(words)[:32]:
+        safe = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        found += [f"%{safe}%", f"%{safe.capitalize()}%"]
+    return list(dict.fromkeys(found))
+
+
 def write_tags(conn: Any, rows: Any, *, dialect: str) -> None:
     """Rewrite the tag rows of each ``(user, pressure_id, tags)`` in *rows* (PDM v1.9 change 11)."""
     ph, user_col = ("?", "user") if dialect == "sqlite" else ("%s", '"user"')

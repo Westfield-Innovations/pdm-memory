@@ -20,6 +20,7 @@ from pdm_memory.core.math import (
     weight_of,
 )
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -101,10 +102,10 @@ def _heuristic_reconcile(
 ) -> str:
     detail = explanation.strip() or f"{conflict_kind} conflict"
     if conflict_kind == "deadline":
-        return f"Canonical timeline: {fact_a}. Supersedes: {fact_b}."[:480]
+        return f"Canonical timeline: {fact_a}. Supersedes: {fact_b}."
     if conflict_kind == "factual":
-        return f"Verified fact: {fact_a}. Retired variant: {fact_b}."[:480]
-    return f"Reconciled memory: {fact_a} (retired conflicting variant: {fact_b}). {detail}"[:480]
+        return f"Verified fact: {fact_a}. Retired variant: {fact_b}."
+    return f"Reconciled memory: {fact_a} (retired conflicting variant: {fact_b}). {detail}"
 
 
 def _try_ollama_reconcile(
@@ -137,7 +138,10 @@ def _try_ollama_reconcile(
         resp.raise_for_status()
         body = resp.json()
         content = str(body.get("message", {}).get("content", "")).strip()
-        return content[:480] if content else None
+        if len(content) > MAX_TEXT_LENGTH:
+            logger.info("[Explorer] Ollama draft too long: %d characters", len(content))
+            return None
+        return content or None
     except Exception as exc:
         logger.info("[Explorer] Ollama reconcile unavailable: %s", exc)
         return None

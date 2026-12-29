@@ -78,6 +78,7 @@ def test_recall_returns_saved_memory(mem):
     assert set(hits[0]) == {
         "id", "text", "drawer", "source", "pressure", "tags",
         "quality", "retrieval_count", "last_reinforced",
+        "validation_status", "support_in_doubt", "action_status", "context",
     }
 
 
@@ -220,3 +221,57 @@ def test_main_rejects_an_unknown_transport(tmp_path, monkeypatch, capsys):
     assert stopped.value.code == 1
     err = capsys.readouterr().err
     assert "'http'" in err and "stdio" in err and "streamable-http" in err
+
+
+def _recalled(server, query):
+    hits = payload(call(server, "pdm_recall", {"query": query}))
+    return hits if isinstance(hits, list) else [hits]
+
+
+def test_save_refuses_a_note_that_would_lose_its_ending(mem):
+    server = build_server(mem)
+    text = "a" * 501 + " DO NOT RELEASE"
+    result = call(server, "pdm_save", {"text": text, "tags": ["valve", "cold", "plant"]})
+    assert result.is_error
+    assert "516" in result.content[0].text
+    assert "DO NOT RELEASE" not in result.content[0].text
+    assert mem.count() == 0
+
+
+def test_recall_returns_the_evidence_fields(mem):
+    server = build_server(mem)
+    save(server)
+    (hit,) = _recalled(server, "valve cold plant")
+    assert (
+        hit["validation_status"], hit["support_in_doubt"], hit["action_status"], hit["context"]
+    ) == ("UNVALIDATED", False, "UNVALIDATED", "STANDALONE")
+
+
+def test_recall_shows_a_doubted_support(mem):
+    server = build_server(mem)
+    root = mem.save("Root reading", tags=["root", "reading", "x"], p_magnitude=90)
+    support = mem.save(
+        "Derived reading", tags=["derived", "reading", "y"], p_magnitude=90, rests_on=[root]
+    )
+    resting = mem.save(
+        "Pump note", tags=["pump", "note", "z"], p_magnitude=90, rests_on=[support]
+    )
+    mem.reinforce(root)
+    mem.penalize(root)  # the support is reopened
+    hits = {hit["id"]: hit for hit in _recalled(server, "pump note")}
+    assert hits[resting]["support_in_doubt"] is True
+    assert hits[resting]["action_status"] == "UNVALIDATED"
+
+
+def test_recall_says_when_support_was_not_worked_out(mem, monkeypatch):
+    server = build_server(mem)
+    save(server)
+
+    def no_links(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(mem._storage, "links", no_links)
+    (hit,) = _recalled(server, "valve cold plant")
+    assert hit["support_in_doubt"] is None
+    assert hit["context"] is None
+    assert hit["action_status"] == "UNVALIDATED"

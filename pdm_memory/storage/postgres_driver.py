@@ -36,6 +36,7 @@ from pdm_memory.storage.schema import (
     SCHEMA_POSTGRES,
     apply_postgres_migrations,
     increment_set_clause,
+    like_patterns,
     link_insert_row,
     mapping_to_link,
     mapping_to_record,
@@ -187,6 +188,7 @@ class PostgresDriver(BaseStorage):
                 autocommit=False,
                 row_factory=self._dict_row,
             )
+            self._end_reads(conn)
         return conn
 
     @staticmethod
@@ -218,6 +220,32 @@ class PostgresDriver(BaseStorage):
                 with suppress(Exception):  # a lost connection has nothing to undo
                     conn.rollback()
             raise
+
+    def _end_reads(self, conn: Any) -> None:
+        """
+        Close the transaction that a read outside any other one opens.
+
+        Left open, it holds the table locks that a second ``Memory`` needs to
+        start, and keeps the server from cleaning up old rows. The rows are
+        already in the client by then, so nothing is lost.
+        """
+        idle = self._psycopg.pq.TransactionStatus.IDLE
+        execute = conn.execute
+
+        def execute_and_end(query: Any, *args: Any, **kwargs: Any) -> Any:
+            alone = (
+                conn.info.transaction_status == idle
+                and isinstance(query, str)
+                and query.lstrip()[:6].upper() == "SELECT"
+                and "FOR UPDATE" not in query
+            )
+            try:
+                return execute(query, *args, **kwargs)
+            finally:
+                if alone and not conn.closed:
+                    conn.commit()
+
+        conn.execute = execute_and_end
 
     def _commit_if_idle(self, conn: Any) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:
@@ -577,6 +605,7 @@ class PostgresDriver(BaseStorage):
         include_deleted: bool = False,
         tag_any: builtins.list[str] | tuple[str, ...] | None = None,
         min_carried: float = 0.0,
+        fact_any: builtins.list[str] | tuple[str, ...] | None = None,
     ) -> builtins.list[SignatureRecord]:
         where = ['"user" = %s', "p_magnitude >= %s"]
         params: list[Any] = [user, min_pressure]
@@ -595,6 +624,10 @@ class PostgresDriver(BaseStorage):
                 "AND word = ANY(%s))"
             )
             params.extend([user, tags])
+        patterns = like_patterns(fact_any)
+        if patterns:
+            where.append("compressed_fact ILIKE ANY(%s)")
+            params.append(patterns)
         if cursor_id:
             cursor = self._conn().execute(
                 'SELECT p_magnitude FROM pdm_signatures WHERE id = %s AND "user" = %s',

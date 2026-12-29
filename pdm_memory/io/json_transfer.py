@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH
 from pdm_memory.storage.base import BaseStorage
 from pdm_memory.storage.schema import hash_fact_text
 
@@ -209,10 +211,11 @@ def _revision_key(entry: dict[str, Any]) -> int:
     return revision if isinstance(revision, int) and not isinstance(revision, bool) else 0
 
 
-def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], int, int]:
+def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], list[int], int, int]:
     """Convert website records to SDK-shaped dicts, folding earlier revisions.
 
-    Returns ``(sdk_items, skipped, errors)``. Current records become SDK items;
+    Returns ``(sdk_items, positions, skipped, errors)``, where ``positions`` holds each
+    item's place in *items*. Current records become SDK items;
     superseded ones are skipped after being added to their current record's
     ``metadata["history"]``; anything unusable counts as an error.
     """
@@ -272,7 +275,8 @@ def _website_items(items: list[Any]) -> tuple[list[dict[str, Any]], int, int]:
         history = out["metadata"].get("history")
         if history:
             history.sort(key=_revision_key)
-    return [converted[i] for i in sorted(converted)], skipped, errors
+    positions = sorted(converted)
+    return [converted[place] for place in positions], positions, skipped, errors
 
 
 def import_signatures_json(
@@ -301,8 +305,10 @@ def import_signatures_json(
     saved = 0
     skipped = 0
     errors = 0
+    too_long: list[int] = []
+    positions: Sequence[int] = range(len(raw_items))
     if fmt == "memories":
-        items, skipped, errors = _website_items(raw_items)
+        items, positions, skipped, errors = _website_items(raw_items)
 
     pending_ids: set[str] = set()
     pending_hashes: set[str] = set()
@@ -321,7 +327,7 @@ def import_signatures_json(
         ctx = nullcontext()
 
     with ctx:
-        for item in items:
+        for position, item in zip(positions, items):
             if not isinstance(item, dict):
                 errors += 1
                 continue
@@ -329,6 +335,13 @@ def import_signatures_json(
                 rec = dict_to_record(item, user=user)
                 if not rec.compressed_fact:
                     errors += 1
+                    continue
+                is_hash_only = rec.compressed_fact.startswith("[HASH:") and (
+                    rec.compressed_fact.endswith("]")
+                )
+                if not is_hash_only and len(rec.compressed_fact.strip()) > MAX_TEXT_LENGTH:
+                    errors += 1
+                    too_long.append(position)
                     continue
                 if not rec.id:
                     import uuid
@@ -349,7 +362,7 @@ def import_signatures_json(
                     if fact.startswith("[HASH:") and fact.endswith("]"):
                         text_hash = fact[6:-1]
                     else:
-                        text_hash = hash_fact_text(fact.strip()[:500])
+                        text_hash = hash_fact_text(fact.strip())
                     if (
                         text_hash in pending_hashes
                         or storage.find_by_hash(text_hash, user=user) is not None
@@ -376,6 +389,8 @@ def import_signatures_json(
         "errors": errors,
         "format": fmt,
     }
+    if too_long:
+        result["too_long"] = too_long
     if fmt == "memories":
         result["not_carried"] = list(WEBSITE_NOT_CARRIED)
     return result

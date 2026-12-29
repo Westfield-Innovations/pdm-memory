@@ -323,3 +323,16 @@ def test_an_export_can_be_imported_from_a_pipe(mem, tmp_path):
         pipe.write_text("{}")
         reader.join(5)
     assert mem.count() == 1
+
+
+def test_website_import_reports_positions_in_the_file(mem, tmp_path):
+    notes = [
+        {"id": "old", "text": "blue jar", "status": "superseded", "superseded_by": "new"},
+        {"id": "new", "text": "red jar", "status": "current"},
+        {"id": "long", "text": "z" * 501, "status": "current"},
+    ]
+    path = tmp_path / "website.json"
+    path.write_text(json.dumps({"memories": notes}), encoding="utf-8")
+    counts = mem.import_json(str(path))
+    assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 1, 1)
+    assert counts["too_long"] == [2]

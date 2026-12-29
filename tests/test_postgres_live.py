@@ -378,6 +378,25 @@ class TestBackupFromPostgres:
         assert records(tmp_path / "again.pdmbackup") == records(tmp_path / "pg.pdmbackup")
 
 
+class TestListByTextOnPostgres:
+    def test_text_in_any_case_and_literal_wildcards(self, driver, user):
+        texts = ("Trailer 7718 washed", "Причеп помито", "Load is 50% done", "Load is 500 done")
+        ids = {
+            text: driver.save(SignatureRecord(user=user, compressed_fact=text)) for text in texts
+        }
+        for words, expected in (
+            (["7718"], [texts[0]]),
+            (["причеп"], [texts[1]]),
+            (["50%"], [texts[2]]),
+            (["trailer", "причеп"], [texts[0], texts[1]]),
+        ):
+            for found in (
+                driver.list(user=user, fact_any=words),
+                driver.list_for_field("small", user=user, fact_any=words),
+            ):
+                assert {rec.id for rec in found} == {ids[text] for text in expected}
+
+
 class TestListForFieldOnPostgres:
     def test_the_field_is_applied_in_the_query(self, driver, user):
         here = SignatureRecord(user=user, compressed_fact="valve here", p_magnitude=50)
@@ -408,3 +427,31 @@ class TestListForFieldOnPostgres:
             cursor = page[-1].id
         assert sorted(seen) == sorted(record.id for record in records)
 
+
+@pytest.mark.parametrize("text, expected", [("x" * 1200, 3), ("The pump was replaced.", 1)])
+def test_simultaneous_extractions_keep_one_set(user, text, expected):
+    """READ COMMITTED does not serialise writers, so the event row is the lock."""
+    pytest.importorskip("psycopg")
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from pdm_memory import Memory
+    from pdm_memory.event_log import EventLog
+    from pdm_memory.storage.eventful_postgres import EventfulPostgresDriver
+
+    event_log = EventLog(Memory(storage=EventfulPostgresDriver(dsn=DSN), user=user))
+    event = event_log.event(event_type="note", source_system="test", raw_reference=user)
+    event_id = event_log.record(event, payload=text)
+    workers = 4
+    ready = Barrier(workers)
+
+    def extract(_: int) -> int:
+        ready.wait(timeout=10)  # each thread has its own connection
+        return len(event_log.extract_signatures(event_id, text))
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        counts = list(pool.map(extract, range(workers)))
+    stored = len(event_log.signatures_for(event_id))
+    event_log._memory.close()
+    assert stored == expected
+    assert counts == [expected] * workers

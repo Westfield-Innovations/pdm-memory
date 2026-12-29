@@ -47,6 +47,7 @@ from pdm_memory.storage.schema import (
     apply_sqlite_migrations,
     claim_insert_values,
     increment_set_clause,
+    like_patterns,
     link_insert_row,
     mapping_to_link,
     mapping_to_record,
@@ -496,10 +497,14 @@ class SQLiteDriver(BaseStorage):
 
         return result
 
+    # "+is_deleted" keeps SQLite off the (user, is_deleted) index, which it would
+    # otherwise pick here and read every active row on each save.
+    # The idempotency lookups leave it out: their index covers active rows only,
+    # and SQLite uses it only for a plain "is_deleted = 0".
     def find_by_hash(self, text_hash: str, user: str = "default") -> SignatureRecord | None:
         row = self._conn().execute(
             "SELECT * FROM pdm_signatures WHERE user = ? AND compressed_fact_hash = ? "
-            "AND is_deleted = 0 LIMIT 1",
+            "AND +is_deleted = 0 LIMIT 1",
             (user, text_hash),
         ).fetchone()
         return mapping_to_record(row) if row else None
@@ -516,7 +521,7 @@ class SQLiteDriver(BaseStorage):
         unique: list[str] = list(dict.fromkeys(cleaned))
         placeholders = ",".join("?" for _ in unique)
         rows = self._conn().execute(
-            f"SELECT * FROM pdm_signatures WHERE user = ? AND is_deleted = 0 "
+            f"SELECT * FROM pdm_signatures WHERE user = ? AND +is_deleted = 0 "
             f"AND compressed_fact_hash IN ({placeholders})",
             [user, *unique],
         ).fetchall()
@@ -736,6 +741,7 @@ class SQLiteDriver(BaseStorage):
         include_deleted: bool = False,
         tag_any: builtins.list[str] | tuple[str, ...] | None = None,
         min_carried: float = 0.0,
+        fact_any: builtins.list[str] | tuple[str, ...] | None = None,
     ) -> builtins.list[SignatureRecord]:
         where = ["user = ?", "p_magnitude >= ?"]
         params: list = [user, min_pressure]
@@ -754,6 +760,11 @@ class SQLiteDriver(BaseStorage):
                 f"AND word IN ({', '.join('?' * len(tags))}))"
             )
             params.extend([user, *tags])
+        patterns = like_patterns(fact_any)
+        if patterns:
+            either = " OR ".join(["compressed_fact LIKE ? ESCAPE '\\'"] * len(patterns))
+            where.append(f"({either})")
+            params.extend(patterns)
         if cursor_id:
             cursor = self._conn().execute(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND user = ?",

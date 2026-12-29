@@ -22,6 +22,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ from pdm_memory.core.math import (
     infer_regime,
     weight_of,
 )
+from pdm_memory.core.record_ids import about_other_record, asked_ids, is_broad, names_any
 from pdm_memory.core.signature import MemoryHit, SignatureRecord
 from pdm_memory.models import AlignmentReport, TorsionReport
 
@@ -240,6 +242,15 @@ REINF_BASE: float = 2.0
 # ---------------------------------------------------------------------------
 
 
+# Finding conflicts reads each text once per pair it is in; kept, it is read once.
+_TEXTS_KEPT = 16_384
+
+
+@lru_cache(maxsize=_TEXTS_KEPT)
+def _tokens(text: str) -> tuple[str, ...]:
+    return tuple(w for w in WORD_PATTERN.findall(text.lower()) if w not in _STOPWORDS)
+
+
 @dataclass
 class NodeCoupling:
     signature_id: str
@@ -359,6 +370,10 @@ class RetrievalEngine:
 
         # Infer domain/regime from query if not specified
         query_tags = self._cue_words(query) if query else []
+        ids = asked_ids(query)
+        one_record = bool(ids) and not is_broad(query)
+        named: set[str] = set()
+        off_topic: set[str] = set()
         effective_domain = domain or (infer_domain(query_tags) if query_tags else None)
         effective_regime = regime or (infer_regime(query_tags) if query_tags else None)
 
@@ -367,6 +382,10 @@ class RetrievalEngine:
             # only what clears it (PDM v1.9 change 2).
             p_eff, v, decay = weight_of(rec, now)
             if p_eff < theta_eff:
+                continue
+            fact = rec.compressed_fact or ""
+            is_named = bool(ids) and names_any(fact, rec.intent_tags or [], ids)
+            if one_record and not is_named and about_other_record(fact):
                 continue
             i_weight = calculate_intent_weight(rec.intent_tags, query)
             e_temporal, is_urgent = self._temporal_energy(rec, now)
@@ -382,9 +401,14 @@ class RetrievalEngine:
                 target_pressure,
             )
 
-            if not coupling.is_coupled:
-                continue
-            if query_tags and self._semantic_query_overlap(rec, query_tags) < 0.12:
+            # The record's own facts stay whatever words they use; the ones that
+            # share the question's words come first.
+            shares_words = not query_tags or self._semantic_query_overlap(rec, query_tags) >= 0.12
+            if is_named:
+                named.add(rec.id)
+                if not shares_words:
+                    off_topic.add(rec.id)
+            elif not coupling.is_coupled or not shares_words:
                 continue
             hit = MemoryHit.from_record(
                 rec,
@@ -402,9 +426,9 @@ class RetrievalEngine:
             )
             coupled.append((coupling, hit))
 
-        # Sort: event-window matches first (when query is time-relative),
-        # then coupling × P_eff × (1 + deadline urgency + window boost).
-        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[int, float]:
+        # Sort: facts naming the asked record first, then event-window matches
+        # (when query is time-relative), then coupling × P_eff × (1 + deadline urgency + window boost).
+        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[bool, bool, int, float]:
             coupling, hit = item
             in_window = 1 if self._hit_in_event_window(hit, event_window) else 0
             window_boost = _EVENT_WINDOW_RANK_BOOST if in_window else 0.0
@@ -414,18 +438,13 @@ class RetrievalEngine:
                 * hit.intent_weight
                 * (1.0 + _TEMPORAL_RANK_BOOST * (hit.e_temporal or 0.0) + window_boost)
             )
-            return (in_window, score)
+            return (hit.id in named, hit.id not in off_topic, in_window, score)
 
         coupled.sort(key=_rank_key, reverse=True)
 
-        # Soft filter: if the query named a window and we have in-window hits,
-        # prefer them for top-k; fill remainder from out-of-window by score.
-        if event_window is not None:
-            in_w = [(c, h) for c, h in coupled if self._hit_in_event_window(h, event_window)]
-            out_w = [(c, h) for c, h in coupled if not self._hit_in_event_window(h, event_window)]
-            if in_w:
-                coupled = in_w + out_w
-
+        if named:
+            # A lookup of one record: its facts often share one drawer.
+            diversity_bias = None
         return self._select_with_diversity(coupled, k=k, diversity_bias=diversity_bias)
 
     @staticmethod
@@ -689,6 +708,15 @@ class RetrievalEngine:
         theta_eff = theta_base * (1.0 - self.alpha * cost)
         return max(self.theta_floor, min(theta_base, theta_eff))
 
+    @staticmethod
+    def _tag_overlap(cue_tags: list[str], sig_tags: list[str]) -> float:
+        if not cue_tags:
+            return 1.0
+        if not sig_tags:
+            return 0.0
+        shared = sum(1 for t in cue_tags if t in sig_tags)
+        return shared / max(len(cue_tags), len(sig_tags))
+
     def _compute_coupling(
         self,
         rec: SignatureRecord,
@@ -703,13 +731,7 @@ class RetrievalEngine:
         cue_tags = [t.lower() for t in query_tags]
 
         # Tag overlap
-        if cue_tags and sig_tags:
-            intersection = sum(1 for t in cue_tags if t in sig_tags)
-            tag_overlap = intersection / max(len(cue_tags), len(sig_tags))
-        elif not cue_tags:
-            tag_overlap = 1.0
-        else:
-            tag_overlap = 0.0
+        tag_overlap = self._tag_overlap(cue_tags, sig_tags)
 
         # Domain match
         if effective_domain is None or (rec.domain or "").lower() == effective_domain.lower():
@@ -767,8 +789,7 @@ class RetrievalEngine:
     @staticmethod
     def _tokenize_query(query: str) -> list[str]:
         """Extract meaningful tokens from a query string for tag matching."""
-        words = WORD_PATTERN.findall(query.lower())
-        return [w for w in words if w not in _STOPWORDS]
+        return list(_tokens(query))
 
     # ------------------------------------------------------------------
     # Torsion / Reverse Resonance
@@ -1240,16 +1261,12 @@ class RetrievalEngine:
         # Reuse TAS tag component: treat A's tags (else tokens) as the "query"
         query_tags = list(tags_a) if tags_a else list(tok_a)
         if query_tags:
-            coupling = self._compute_coupling(
-                b,
-                query_tags=query_tags,
-                p_eff=float(b.p_magnitude or 0.0),
-                p_raw=float(b.p_magnitude or 0.0),
-                effective_domain=(a.domain or None),
-                effective_regime=infer_regime(list(tags_a)) if tags_a else None,
-                target_pressure=float(a.p_magnitude or 50.0),
+            coupling_tag = round(
+                self._tag_overlap(
+                    [t.lower() for t in query_tags], [t.lower() for t in b.intent_tags]
+                ),
+                4,
             )
-            coupling_tag = coupling.tag_overlap
         else:
             coupling_tag = 0.0
         return max(0.0, min(1.0, 0.45 * tag_j + 0.35 * tok_j + 0.20 * coupling_tag))
@@ -1322,11 +1339,11 @@ class RetrievalEngine:
 
         text_blob_a = f"{' '.join(a.intent_tags or [])} {norm_a}".lower()
         text_blob_b = f"{' '.join(b.intent_tags or [])} {norm_b}".lower()
-        for left, right in _ANTONYM_PAIRS:
+        for left, right in _ANTONYM_PAIRS if topic >= 0.35 else ():
             a_has_l, a_has_r = left in text_blob_a, right in text_blob_a
             b_has_l, b_has_r = left in text_blob_b, right in text_blob_b
             crossed = (a_has_l and b_has_r) or (a_has_r and b_has_l)
-            if crossed and topic >= 0.35:
+            if crossed:
                 strength = min(1.0, 0.6 + 0.4 * topic)
                 if strength > best_strength:
                     best_kind, best_strength, best_detail = (
@@ -1466,6 +1483,7 @@ class RetrievalEngine:
                 return f"{base}: reverse resonance on a shared topic."
 
     @staticmethod
+    @lru_cache(maxsize=_TEXTS_KEPT)
     def _normalize_polarity_text(text: str) -> str:
         """Expand contractions / slang so negation tokens become detectable."""
         t = (text or "").lower()
@@ -1490,6 +1508,7 @@ class RetrievalEngine:
         return t
 
     @staticmethod
+    @lru_cache(maxsize=_TEXTS_KEPT)
     def _has_negation(text: str) -> bool:
         """True if text contains an English negation cue after normalization."""
         norm = RetrievalEngine._normalize_polarity_text(text)

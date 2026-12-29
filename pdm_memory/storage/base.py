@@ -179,6 +179,7 @@ class BaseStorage(ABC):
         include_deleted: bool = False,
         tag_any: Sequence[str] | None = None,
         min_carried: float = 0.0,
+        fact_any: Sequence[str] | None = None,
     ) -> builtins.list[SignatureRecord]:
         """
         List signatures ordered by ``p_magnitude DESC, id DESC``.
@@ -187,6 +188,7 @@ class BaseStorage(ABC):
         Optional ``tag_any``: prefer records whose ``intent_tags`` contain any token
         (drivers without native support may ignore or filter client-side).
         ``min_carried``: only rows whose carried number (P × V, 0–100) is at least this.
+        ``fact_any``: only rows whose text contains any of these, in any letter case.
         """
         ...
 

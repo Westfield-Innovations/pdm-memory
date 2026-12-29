@@ -44,3 +44,7 @@ class EventfulPostgresDriver(FieldStore, EventStoreMixin, PostgresDriver):
         apply_event_migrations_postgres(conn)
         apply_field_migrations_postgres(conn)
         conn.commit()
+
+    def lock_source_event(self, event_id: str) -> None:
+        """READ COMMITTED lets writers overlap, so the event's row is the lock."""
+        self._run("SELECT 1 FROM pdm_source_events WHERE id = ? FOR UPDATE", (event_id,))
