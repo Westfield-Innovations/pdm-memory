@@ -39,7 +39,18 @@ def fresh_database():
     admin.close()
 
 
+def _fastest_recall(memory: Memory) -> float:
+    """The best of three recalls, so one pause on a busy machine does not count."""
+    timings = []
+    for _ in range(3):
+        started = time.monotonic()
+        memory.recall("pump invoice", k=5)
+        timings.append(time.monotonic() - started)
+    return min(timings)
+
+
 def test_recall_right_after_a_bulk_import_is_fast(fresh_database):
+    psycopg = pytest.importorskip("psycopg")
     rng = random.Random(7)
     memory = Memory(fresh_database, user="shop")
     for start in range(0, 10_000, 1000):
@@ -54,8 +65,13 @@ def test_recall_right_after_a_bulk_import_is_fast(fresh_database):
             ],
             dedupe=False,
         )
-    started = time.monotonic()
-    memory.recall("pump invoice", k=5)
-    elapsed = time.monotonic() - started
+    without_statistics = _fastest_recall(memory)
+    with psycopg.connect(fresh_database, autocommit=True) as conn:
+        conn.execute("ANALYZE pdm_signatures, pdm_tags")
+    with_statistics = _fastest_recall(memory)
     memory.close()
-    assert elapsed < 1.0, f"recall took {elapsed:.2f}s"
+    # Compared with itself, not a number of seconds, so a slow machine cannot fail it.
+    # A plan that depends on the statistics is 10 or more times slower without them.
+    assert without_statistics < 4 * with_statistics, (
+        f"recall took {without_statistics:.2f}s without statistics, {with_statistics:.2f}s with them"
+    )
