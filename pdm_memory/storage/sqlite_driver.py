@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-SQLite Storage Driver — Task 1.2
+SQLite Storage Driver
 
 Zero external dependencies beyond Python stdlib.
 Stores all PDM signatures in a single local .db file.
@@ -663,6 +663,8 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
             )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
+        # Without this SQLite only unlinks the row, and its text stays in the file.
+        self._conn().execute("PRAGMA secure_delete = ON")
         with self._saving() as conn:
             conn.execute(
                 "DELETE FROM pdm_signatures WHERE id = ? AND user = ?",

@@ -78,6 +78,16 @@
   whole call. **A rule it cannot compare with an action, such as a Cyrillic
   rule with an English command and no known action, now returns `CONFLICT`
   instead of `ALIGNED`, so it blocks.**
+- Fix: a question about "Bo", "AI" or any other two-letter word found nothing,
+  because words under three letters were dropped. Now only listed function words
+  (English, Ukrainian, Russian) and single letters are dropped. A short word
+  matches a whole word only: "Bo" does not match "about".
+- Fix: the Explorer's "Delete permanently" only hid the memory. It now erases it,
+  and `hard_delete` in SQLite overwrites the text in the file.
+- Fix: the Explorer's right-click menu closed as soon as it opened, and its
+  Delete and Reinforce forgot the chosen memory. Both work now.
+- Fix: in the Explorer an older search answer could replace a newer one, no match
+  looked like no filter, and deleting the last memory left it on screen.
 - `surface()` and `detect_torsion()` are about twice as fast on large stores,
   with the same results.
 - Fix: a memory that says a word of the question but has no matching tag could be

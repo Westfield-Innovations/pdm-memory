@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Cloud Storage Driver — Task 2.1
+Cloud Storage Driver
 
 Implements BaseStorage by making HTTP requests to the AZUS Companion API
 instead of reading/writing a local file.
@@ -1020,7 +1020,7 @@ class CloudDriver(BaseStorage):
         return RecordedProjection.from_payload(data)
 
     # ------------------------------------------------------------------
-    # Fields and links — who belongs where, and beside whom (TKT-102-B)
+    # Fields and links — who belongs where, and beside whom
     # ------------------------------------------------------------------
 
     def supports_fields(self) -> bool:

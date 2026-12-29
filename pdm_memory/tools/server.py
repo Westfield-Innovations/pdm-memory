@@ -314,11 +314,11 @@ def create_app(
 
     @app.delete("/api/v1/memories/{memory_id}")
     def delete_memory(memory_id: str) -> dict[str, Any]:
-        """Hard-delete a signature from the local store."""
+        """Erase a signature from the store; it cannot be restored."""
         with Memory(store=app.state.store, user=app.state.user) as mem:
-            deleted = mem.delete(memory_id)
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Memory not found")
+            if mem._storage.get(memory_id, user=app.state.user) is None:
+                raise HTTPException(status_code=404, detail="Memory not found")
+            mem._storage.hard_delete(memory_id, user=app.state.user)
         return {"ok": True, "deleted": True, "id": memory_id}
 
     @app.post("/api/v1/torsion/resolve")

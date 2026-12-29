@@ -82,3 +82,12 @@ def test_a_code_nothing_matches_returns_what_an_unknown_word_returns(mem):
 )
 def test_only_a_code_is_a_cue_word(cue, words):
     assert RetrievalEngine._cue_words(cue) == words
+
+
+def test_an_unknown_code_does_not_ask_for_its_two_letter_prefix(tmp_path):
+    memory = Memory(store=str(tmp_path / "prefix.db"), user="reader")
+    memory.save("Filter AB-1204X fits the pump", tags=["filter"])
+    memory.save("AB is the blood group on file", tags=["health"])
+    assert memory.recall("AB-9999Z") == []
+    assert [hit.text for hit in memory.recall("AB-1204X")] == ["Filter AB-1204X fits the pump"]
+    assert "AB is the blood group on file" in [hit.text for hit in memory.recall("AB")]

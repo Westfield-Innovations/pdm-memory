@@ -120,7 +120,7 @@ class EventStoreMixin:
         """
         Record an event, or return the one already recording it.
 
-        Idempotent on ``(user, content_hash)`` — this is AC1. The second ingest
+        Idempotent on ``(user, content_hash)`` — one event, one row. The second ingest
         of the same message attaches its signatures to the first event instead
         of writing the raw content again.
         """
@@ -266,7 +266,7 @@ class EventStoreMixin:
                 return
 
     def update_source_event(self, event_id: str, **fields: Any) -> None:
-        """Refused. The Python half of AC2; the trigger is the other half."""
+        """Refused. The Python half of append-only; the trigger is the other half."""
         raise AppendOnlyViolation(
             "pdm_source_events", "update", detail="Record a new event instead."
         )

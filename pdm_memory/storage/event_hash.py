@@ -1,10 +1,10 @@
 """
 Canonical ``content_hash`` for PDM source events — the SDK ↔ Companion contract.
 
-TKT-101 AC1 rests entirely on this function: one real-world event ingested
+Storing an event once rests entirely on this function: one real-world event ingested
 twice must produce the same hash on both sides, so the second ingest reuses
 the first event instead of duplicating raw content. A divergence here does not
-raise — it silently doubles the event log and quietly breaks AC1 through sync.
+raise — it silently doubles the event log and quietly breaks that promise through sync.
 That is why the contract is spelled out rather than left to whatever each side
 happens to serialise.
 
@@ -27,7 +27,7 @@ What is deliberately *out* — anything about our own observation of it:
 
 Those differ between the SDK's first sight of a message and Companion's, and
 between a live ingest and a replay. Including them would make the same event
-hash differently per observer, which is exactly the duplication AC1 forbids.
+hash differently per observer, which is exactly the duplication this contract forbids.
 ``capture_authority_state`` and ``compliance_state`` are re-adjudicated over
 the row's life, so they cannot sit under an immutable identity either.
 """

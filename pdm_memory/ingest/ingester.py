@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Data Ingester — Task 3.1
+Data Ingester
 
 Convert any legacy data source (list[dict], CSV, raw messages) into
 PDM SignatureRecords.

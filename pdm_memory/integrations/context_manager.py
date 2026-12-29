@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Context Window Manager — Task 4.2
+Context Window Manager
 
 Trims recalled memories to fit within a model's token budget.
 

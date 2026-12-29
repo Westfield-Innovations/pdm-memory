@@ -104,7 +104,7 @@ class MemoryListPage:
 @dataclass(slots=True)
 class RelationshipChannelResolution:
     """
-    Domained communication-channel vector (TKT-301).
+    Domained communication-channel vector.
 
     Multidimensional only — never a single channel health percentage.
     Populated from Companion ``GET /api/v1/integrity/profile/``.

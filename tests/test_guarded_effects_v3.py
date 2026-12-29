@@ -224,7 +224,7 @@ def test_an_opening_the_card_does_not_list_is_refused_at_construction(tmp_path):
         )
 
 
-# --- AC1: a field outside the card -------------------------------------------
+# --- a field outside the card ------------------------------------------------
 
 
 def test_a_release_with_a_field_outside_the_card_is_refused_at_an_allowed_destination(
@@ -326,7 +326,7 @@ def test_a_release_inside_the_card_is_authorized_then_its_outcome_recorded(tmp_p
     assert len(calls) == 1
 
 
-# --- AC3: the release recheck and retired generations ----------------------
+# --- the release recheck and retired generations ---------------------------
 
 
 def test_the_recheck_hook_runs_at_final_dispatch_and_its_denial_is_recorded(tmp_path):
@@ -386,7 +386,7 @@ def test_a_release_whose_generation_is_retired_after_staging_is_denied(tmp_path)
     assert calls == []
 
 
-# --- AC2: budgets ----------------------------------------------------------
+# --- budgets ---------------------------------------------------------------
 
 
 def test_a_release_budget_survives_restart_and_is_refused_before_delivery(tmp_path):
@@ -738,7 +738,7 @@ def test_a_changed_window_is_accepted_once_the_spent_window_has_closed(tmp_path)
     shop(path, [], content=window_card(7200), replace_config=True).close()
 
 
-# --- AC4: compatibility ----------------------------------------------------
+# --- compatibility ---------------------------------------------------------
 
 
 def _parameters(function):

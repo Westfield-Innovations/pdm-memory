@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Batch Processing Handler — Task 3.3
+Batch Processing Handler
 
 Splits large data sources into chunks and processes them with rate limiting.
 Prevents OOM and API overload when ingesting large datasets (10,000+ rows).

@@ -1,7 +1,7 @@
 """
 PDM source events, entities and mentions — the evidence layer under signatures.
 
-TKT-101. A signature records what PDM concluded; nothing until now recorded
+A signature records what PDM concluded; nothing until now recorded
 where the conclusion came from or who it was about. This module adds the two
 substrate tables the spec asks for (§4.1, §4.2) plus the mention layer that
 keeps identity honest (§11's "append-only evidence, derived current state"
@@ -198,7 +198,7 @@ class SourceEventRecord:
     One thing that happened, stored once and pointed at many times.
 
     ``raw_reference`` is a pointer — ``chat:123:msg:456`` — not the content.
-    That is what makes AC1's "without duplicating raw content" true: five
+    That is what keeps raw content from being duplicated: five
     signatures drawn from one message share one row, and the message itself
     stays wherever it already lives.
 
@@ -267,7 +267,7 @@ class SourceEventRecord:
         A defaulted ``occurred_at`` is held out of the hash. The column still
         gets a value, because a row needs one, but our own clock must never
         decide identity: ingesting one chat message twice would otherwise
-        produce two events a millisecond apart, and AC1 would fail on the most
+        produce two events a millisecond apart, and deduplication would fail on the most
         ordinary path there is — the caller who does not know, or care, exactly
         when the thing happened.
         """

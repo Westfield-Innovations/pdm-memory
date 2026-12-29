@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-PDM CLI Tool — Task 5.3
+PDM CLI Tool
 
 Command-line utility for inspecting and managing PDM memory stores.
 
