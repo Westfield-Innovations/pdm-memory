@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: a code that mixes letters and digits ("zq91", "AB-1204X", "ab_12") was
+  no word of the question, so `recall("zq91")` ranked everything by pressure.
+  It is now a cue word in tags, text and ranking, and the note naming it comes
+  first. "Q3", "v2", "H1", dates and measures such as "50km" are not codes.
 - Fix: `recall` dropped a note that says the asked word when its tags inferred
   another domain, such as "violin" in a note tagged `stock`. A word in the text
   or tags now keeps it in; a note that shares no word is still dropped.

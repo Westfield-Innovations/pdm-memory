@@ -54,10 +54,29 @@ logger = logging.getLogger(__name__)
 WORD_PATTERN = re.compile(r"\b[a-zA-Z]{3,}\b")
 # Recall cues in any script; torsion and alignment keep WORD_PATTERN.
 CUE_WORD_PATTERN = re.compile(r"\b[^\W\d_]{3,}\b")
+# A code such as "zq91", "AB-1204X" or "ab_12": it starts with a letter and mixes
+# letters with digits. Whether a candidate is one is decided by ``is_code_word``.
+CODE_PATTERN = re.compile(r"(?<![\w-])[^\W\d_]\w*(?:[-_]\w+)*(?![\w-])")
 # A number names a date, a room or a flight; one digit is in too many texts.
 CUE_NUMBER_PATTERN = re.compile(r"\b\d{2,}\b")
 # Standalone numerics only — reject Q3 / v2 / H1 bleed into factual torsion
 NUMBER_PATTERN = re.compile(r"(?<![A-Za-z])-?\d+(?:\.\d+)?(?![A-Za-z])")
+
+
+def is_code_word(word: str) -> bool:
+    """Whether *word* (lower-case) is a record code: letters and digits, four or more characters.
+
+    "q3", "v2", "h1" and "q3-2027" are not: a letter and a digit open a quarter,
+    a version or a half. A word that opens with a digit ("50km", "3rd", "4-mar-2027")
+    is a measure or a date.
+    """
+    if len(word) < 4 or not word[0].isalpha():
+        return False
+    if not any(char.isdigit() for char in word) or not any(char.isalpha() for char in word):
+        return False
+    first = re.split(r"[-_]", word, maxsplit=1)[0]
+    return not (len(first) == 2 and first[1].isdigit())
+
 
 # Reverse Resonance — topic/contradiction gates (surgical, not N² fishing)
 _TOPIC_GATE: float = 0.35
@@ -437,8 +456,11 @@ class RetrievalEngine:
         # the query, then coupling × P_eff × (1 + deadline urgency + window boost).
         # One term is no exact match: half the store may hold it.
         terms = set(self._cue_terms(query)) if query else set()
+        codes = {word for word in self._cue_words(query) if is_code_word(word)} if query else set()
 
-        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[bool, bool, int, bool, float]:
+        def _rank_key(
+            item: tuple[NodeCoupling, MemoryHit],
+        ) -> tuple[bool, bool, bool, int, bool, float]:
             coupling, hit = item
             in_window = 1 if self._hit_in_event_window(hit, event_window) else 0
             window_boost = _EVENT_WINDOW_RANK_BOOST if in_window else 0.0
@@ -449,7 +471,12 @@ class RetrievalEngine:
                 * (1.0 + _TEMPORAL_RANK_BOOST * (hit.e_temporal or 0.0) + window_boost)
             )
             exact = len(terms) > 1 and terms <= set(self._cue_terms(hit.text or ""))
-            return (hit.id in named, hit.id not in off_topic, in_window, exact, score)
+            # A code is exact whatever the pressure of the other rows.
+            has_codes = bool(codes) and codes <= {
+                *self._cue_words(hit.text or ""),
+                *(tag.strip().lower() for tag in hit.intent_tags or ()),
+            }
+            return (hit.id in named, hit.id not in off_topic, has_codes, in_window, exact, score)
 
         coupled.sort(key=_rank_key, reverse=True)
 
@@ -698,7 +725,7 @@ class RetrievalEngine:
             return True
         for q in cue:
             for t in tags:
-                if len(q) >= 4 and (q in t or t in q):
+                if len(q) >= 4 and not (is_code_word(q) or is_code_word(t)) and (q in t or t in q):
                     return True
         return False
 
@@ -802,8 +829,16 @@ class RetrievalEngine:
 
     @staticmethod
     def _cue_words(text: str) -> list[str]:
-        """The words of a recall cue in any script, lower-cased, stopwords dropped."""
-        return [w for w in CUE_WORD_PATTERN.findall(text.lower()) if w not in _STOPWORDS]
+        """The words of a recall cue in any script, lower-cased, stopwords dropped.
+
+        A code ("zq91", "AB-1204X") is a word too, in the place it is written.
+        """
+        low = text.lower()
+        found = [(m.start(), m.group()) for m in CUE_WORD_PATTERN.finditer(low)]
+        found += [
+            (m.start(), m.group()) for m in CODE_PATTERN.finditer(low) if is_code_word(m.group())
+        ]
+        return [word for _, word in sorted(found) if word not in _STOPWORDS]
 
     @staticmethod
     def _cue_terms(text: str) -> list[str]:
