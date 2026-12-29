@@ -1064,6 +1064,12 @@ class Memory:
 
         # A store that filters after downloading would download its list again for
         # each route below.
+        if getattr(self._storage, "filters_locally", False) and not getattr(
+            self._storage, "filters_known", True
+        ):
+            # The first page tells whether the server filters; it costs no more
+            # than the scan below would.
+            next(scan(), None)
         pages = pages_of_scan if getattr(self._storage, "filters_locally", False) else fetch
 
         # The rows whose text answers the cue best go first: no number of rows

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: in a cloud store, every `recall` downloaded the whole store. The driver
+  now sends `tag_any`, `fact_any` and `min_carried` with each list request and,
+  once a response lists `filters_applied`, reads only what the server returns;
+  `search_text` uses `fact_any`. Against an older server nothing changes.
 - Fix: a code that mixes letters and digits ("zq91", "AB-1204X", "ab_12") was
   no word of the question, so `recall("zq91")` ranked everything by pressure.
   It is now a cue word in tags, text and ranking, and the note naming it comes
