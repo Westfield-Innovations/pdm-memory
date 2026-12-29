@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: in a cloud store, callers saving the same fact at the same moment left
+  several rows. `save` now sends `dedupe`, so a server that knows it checks and
+  saves in one step. An older server ignores it. `save_many` is not guarded.
 - Fix: several programs opening one Postgres store at the same moment could fail
   with a deadlock or a duplicate table. They now set it up one at a time.
 - Fix: `import_json` into a store whose ids another user already holds counted

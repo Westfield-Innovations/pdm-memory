@@ -20,9 +20,11 @@ from __future__ import annotations
 import builtins
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import datetime, timezone
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlencode
 
@@ -168,6 +170,7 @@ class CloudDriver(BaseStorage):
         # and the filters it was asked for and left out.
         self._server_filters: bool | None = None
         self._refused: frozenset[str] = frozenset()
+        self._local = threading.local()
 
     # ------------------------------------------------------------------
     # BaseStorage
@@ -197,11 +200,27 @@ class CloudDriver(BaseStorage):
             names = {str(name) for name in applied}
             self._refused = frozenset((self._refused | asked) - names)
 
+    @contextmanager
+    def fact_lock(self, user: str, fact_hashes: Sequence[str]) -> Generator[None]:
+        """
+        Ask the server to check and save in one step inside the block.
+
+        ``save`` then sends ``dedupe``; an older server ignores it and saves as
+        before. A batch does not: only single saves are guarded.
+        """
+        self._local.dedupe = True
+        try:
+            yield
+        finally:
+            self._local.dedupe = False
+
     def save(self, sig: SignatureRecord, *, rests_on: builtins.list[str] | None = None) -> str:
         """POST /api/v1/pdm/ingest — create a new signature in the cloud."""
         payload = self._record_to_payload(sig)
         if rests_on:
             payload["rests_on"] = list(rests_on)
+        if getattr(self._local, "dedupe", False):
+            payload["dedupe"] = True
         resp = self._post("/api/v1/pdm/ingest", payload)
         data = resp.json()
         cloud_id = data.get("id") or data.get("signature_id") or sig.id
