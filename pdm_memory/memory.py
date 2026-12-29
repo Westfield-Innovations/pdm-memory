@@ -1116,6 +1116,10 @@ class Memory:
         def in_text(rec: SignatureRecord) -> bool:
             return by_text and names_any(rec.compressed_fact or "", (), ids)
 
+        def says(rec: SignatureRecord) -> bool:
+            # The store matches parts of words, which for a short one is mostly noise.
+            return RetrievalEngine._says_any(rec.compressed_fact or "", words)
+
         def by_tag(rec: SignatureRecord) -> bool:
             return bool(ids & set(tag_words(rec.intent_tags)))
 
@@ -1149,7 +1153,7 @@ class Memory:
                     yield from (
                         ("F", r)
                         for r in pages(None, after if phase == "F" else None, words)
-                        if not first_words & set(tag_words(r.intent_tags))
+                        if not first_words & set(tag_words(r.intent_tags)) and says(r)
                     )
                 return
             if phase != "L":
@@ -1161,12 +1165,12 @@ class Memory:
             if by_text and words:
                 if phase != "L":
                     for rec in pages(None, after if phase == "W" else None, words):
-                        if rec.id not in seen:
+                        if rec.id not in seen and says(rec):
                             seen.add(rec.id)
                             yield "W", rec
                 if phase in ("W", "L"):
                     # Those an earlier part of this question has read.
-                    seen.update(r.id for r in pages(None, None, words))
+                    seen.update(r.id for r in pages(None, None, words) if says(r))
             yield from (
                 ("L", r)
                 for r in pages(None, after if phase == "L" else None)
@@ -2266,8 +2270,6 @@ class Memory:
         """
         Return a detailed explanation of why a memory has its current pressure.
 
-        Task 5.1: The explain method.
-
         Shows every component of P_effective and (if query given) the TAS
         coupling scores that led to resonance.
 
@@ -2349,8 +2351,6 @@ class Memory:
         """
         Sync memories between a local storage backend and the AZUS cloud.
 
-        Task 2.3.
-
         Args:
             direction: "push" | "pull" | "bidirectional"
             cloud_url: Override cloud URL (if not already configured).
@@ -2399,8 +2399,6 @@ class Memory:
         """
         Ingest legacy data into PDM memory.
 
-        Task 3.1 / 3.2 / 3.3.
-
         Args:
             data_source: list[dict], list[str], a CSV file path, or CSV text
                          (a string with a line break). A path that cannot be
@@ -2411,9 +2409,9 @@ class Memory:
                          ``event_at`` (ISO 8601), ``metadata`` (JSON), ``shape``
                          and ``idempotency_key`` are kept as in :meth:`save`; a
                          column that maps to nothing is named in a warning.
-            llm_client:  Optional LLM client for auto-signature generation (Task 3.2).
+            llm_client:  Optional LLM client for auto-signature generation.
                          If None, raw text ingestion is used.
-            batch_size:  Records per processing batch (Task 3.3).
+            batch_size:  Records per processing batch.
             on_progress: Optional callback(processed: int, total: int).
             llm_model:   Model for ``llm_client``. Default: a small one per provider.
             dedupe:      Skip a row whose text is already stored, as :meth:`save_many` does.

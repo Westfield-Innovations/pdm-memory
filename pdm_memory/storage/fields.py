@@ -1,7 +1,7 @@
 """
 Field memberships and relationships — who belongs where, and when.
 
-TKT-102. TKT-101 gave a fact a source and a subject; this gives the subject a
+The event log gave a fact a source and a subject; this gives the subject a
 context, and both a time window. An entity is not simply "work" or "family" —
 a contractor is in Work and in Project Orion at once, was in Project Orion from
 March until August, and is not in it now. A question asked about April deserves
@@ -128,7 +128,7 @@ def validate_interval(
     Returns both instants in the single UTC spelling every timestamp column in
     this package uses. These columns are TEXT, so a row written with the
     caller's offset would sort before one written as UTC even when it happened
-    later — the defect TKT-101 shipped and had to come back for.
+    later — the defect the event log shipped with and had to come back for.
 
     An open end is ``None``, meaning "still". An end at or before the start is
     refused: a window that never contained anything is a mistake at the call
@@ -384,7 +384,7 @@ def _quote_user(ddl: str) -> str:
 
     Derived from the SQLite DDL rather than written twice so a column cannot be
     added to one dialect and forgotten in the other — the drift that produced
-    five mismatched mappers in TKT-101. Done with a word-boundary match rather
+    five mismatched mappers in the event log. Done with a word-boundary match rather
     than by matching indentation: the first version replaced fixed-width column
     prefixes, and a table whose columns happened to line up differently slipped
     through unquoted and failed on the server with nothing catching it here.

@@ -1,7 +1,7 @@
 """
 SQLite driver with the evidence layer attached.
 
-The whole of TKT-101's SDK half rides on three extension points the SDK
+The whole evidence layer rides on three extension points the SDK
 already publishes, so not one frozen module is edited:
 
 * ``BaseStorage`` is declared an AUTHORIZED EXTENSION POINT — implementing it
@@ -51,7 +51,7 @@ class EventfulSQLiteDriver(FieldStore, EventStoreMixin, SQLiteDriver):
 
         SQLite defaults ``foreign_keys`` to OFF, per connection. Without this
         the REFERENCES clauses on ``pdm_signatures`` parse, create no error,
-        and enforce nothing — AC3 would pass review and fail in production.
+        and enforce nothing: it would pass review and fail in production.
         Connections are thread-local here, so the pragma belongs at creation
         rather than in ``__init__``, which only ever sees the first thread's.
         """

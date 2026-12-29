@@ -53,7 +53,8 @@ logger = logging.getLogger(__name__)
 
 WORD_PATTERN = re.compile(r"\b[a-zA-Z]{3,}\b")
 # Recall cues in any script; torsion and alignment keep WORD_PATTERN.
-CUE_WORD_PATTERN = re.compile(r"\b[^\W\d_]{3,}\b")
+# A lone letter is an initial or the rest of a contraction ("Bo's"), not a word.
+CUE_WORD_PATTERN = re.compile(r"\b[^\W\d_]{2,}\b")
 # A number names a date, a room or a flight; one digit is in too many texts.
 CUE_NUMBER_PATTERN = re.compile(r"\b\d{2,}\b")
 # Standalone numerics only — reject Q3 / v2 / H1 bleed into factual torsion
@@ -218,6 +219,16 @@ _STOPWORDS: frozenset[str] = frozenset(
         "when",
         "where",
     }
+)
+# A cue keeps short words, since "Bo", "AI" and "Ян" name something; these do not.
+_CUE_STOPWORDS: frozenset[str] = _STOPWORDS | frozenset(
+    (
+        "who am an as at be by do go he hi if in is it me my no of oh ok on or so to up us we "
+        "re ll ve vs "
+        "аж ба би бо ви да до же за зі зо із їй їм їх її ми на не ні ну об од ок по та те ти то "
+        "ту це ці цю чи що ще як є "
+        "бы вы ее её из им их ко мы ни но он от со ты уж"
+    ).split()
 )
 
 # ---------------------------------------------------------------------------
@@ -686,7 +697,7 @@ class RetrievalEngine:
             return True
         for q in cue:
             for t in tags:
-                if len(q) >= 4 and (q in t or t in q):
+                if len(q) >= 4 and (q in t or (len(t) > 2 and t in q)):
                     return True
         return False
 
@@ -791,7 +802,16 @@ class RetrievalEngine:
     @staticmethod
     def _cue_words(text: str) -> list[str]:
         """The words of a recall cue in any script, lower-cased, stopwords dropped."""
-        return [w for w in CUE_WORD_PATTERN.findall(text.lower()) if w not in _STOPWORDS]
+        return [w for w in CUE_WORD_PATTERN.findall(text.lower()) if w not in _CUE_STOPWORDS]
+
+    @staticmethod
+    def _says_any(text: str, words: Sequence[str]) -> bool:
+        """Whether *text* holds one of *words*; a short one only whole: "about" does not say "Bo"."""
+        lowered = text.lower()
+        if any(len(w) > 2 and w in lowered for w in words):
+            return True
+        short = {w for w in words if len(w) <= 2}
+        return bool(short) and not short.isdisjoint(CUE_WORD_PATTERN.findall(lowered))
 
     @staticmethod
     def _cue_terms(text: str) -> list[str]:

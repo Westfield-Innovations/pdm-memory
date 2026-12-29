@@ -1,4 +1,4 @@
-"""SDK current_resolution — RelationshipChannel thin client (TKT-301)."""
+"""SDK current_resolution — RelationshipChannel thin client."""
 
 from unittest.mock import MagicMock, patch
 

@@ -194,7 +194,7 @@ def kinds(r):
     return [(x.kind, x.to_state.value if x.to_state else None) for x in r.ctl.receipts(r.jid)]
 
 
-# ------------------------------------------------------------ the acceptance criteria
+# ------------------------------------------------------------ what the loop promises
 
 
 def test_six_readings_above_the_line_produce_one_action():
