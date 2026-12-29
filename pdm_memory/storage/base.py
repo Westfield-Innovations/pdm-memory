@@ -431,5 +431,17 @@ class BaseStorage(ABC):
     def transaction(self) -> Generator[None]:
         yield
 
+    @contextmanager
+    def fact_lock(self, user: str, fact_hashes: Sequence[str]) -> Generator[None]:
+        """
+        Hold off other writers of the same facts while the caller checks and saves.
+
+        Inside the block, a ``find_by_hash`` check and the insert after it are
+        one step. Default: a plain transaction (SQLite takes its write lock at
+        once); Postgres locks per user and fact.
+        """
+        with self.transaction():
+            yield
+
     def close(self) -> None:
         pass

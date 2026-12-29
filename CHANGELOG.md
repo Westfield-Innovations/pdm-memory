@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: callers saving the same fact at the same moment left several rows. With
+  `dedupe` on, `save` and `save_many` now check and insert in one step (a write
+  lock in SQLite, an advisory lock per user and fact in Postgres), so one row
+  remains and every caller gets its id. Different facts do not wait on each other.
 - Fix: in a cloud store, every `recall` downloaded the whole store. The driver
   now sends `tag_any`, `fact_any` and `min_carried` with each list request and,
   once a response lists `filters_applied`, reads only what the server returns;

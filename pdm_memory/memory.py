@@ -391,10 +391,12 @@ class Memory:
                     logger.debug("[PDM] save() idempotency → %s", existing.id[:8])
                     return existing.id
 
+        fact_hash = ""
         if dedupe:
             from pdm_memory.storage.schema import hash_fact_text
 
-            existing = self._storage.find_by_hash(hash_fact_text(text), user=self._user)
+            fact_hash = hash_fact_text(text)
+            existing = self._storage.find_by_hash(fact_hash, user=self._user)
             if existing is not None:
                 if dedupe_reinforce:
                     self.touch([existing.id])
@@ -426,18 +428,34 @@ class Memory:
             sig.outcome_source = (claim.outcome_source or "").strip()
             sig.watch_window = claim.watch_window_days
         sig = self._run_pre_save_hooks(sig)
+        if dedupe:
+            # Check and insert as one step, so callers saving the same fact at once
+            # leave one row. Everything that may call a model is already done.
+            with self._storage.fact_lock(self._user, [fact_hash]):
+                existing = self._storage.find_by_hash(fact_hash, user=self._user)
+                if existing is None:
+                    memory_id = self._store_new(sig, rests_on)
+            if existing is not None:
+                if dedupe_reinforce:
+                    self.touch([existing.id])
+                logger.debug("[PDM] save() dedupe → %s", existing.id[:8])
+                return existing.id
+        else:
+            memory_id = self._store_new(sig, rests_on)
+        self._run_post_save_hooks(sig, memory_id)
+        logger.debug("[PDM] save() → %s (P=%.1f)", memory_id, p_magnitude)
+        return memory_id
+
+    def _store_new(self, sig: SignatureRecord, rests_on: Sequence[str] | None) -> str:
         if rests_on and getattr(self._storage, "support_at_ingest", False):
             known = self._storage.get_many(
                 [i for i in dict.fromkeys(str(x) for x in rests_on if x) if i != sig.id],
                 user=self._user,
             )
-            memory_id = self._storage.save(sig, rests_on=sorted(known))
-        else:
-            memory_id = self._storage.save(sig)
-            if rests_on:
-                self._write_support(memory_id, rests_on)
-        self._run_post_save_hooks(sig, memory_id)
-        logger.debug("[PDM] save() → %s (P=%.1f)", memory_id, p_magnitude)
+            return self._storage.save(sig, rests_on=sorted(known))
+        memory_id = self._storage.save(sig)
+        if rests_on:
+            self._write_support(memory_id, rests_on)
         return memory_id
 
     def save_many(
@@ -573,7 +591,21 @@ class Memory:
 
             if sigs_to_save:
                 try:
-                    save_results = self._storage.save_batch(sigs_to_save)
+                    with self._storage.fact_lock(
+                        self._user,
+                        [hash_fact_text(sig.compressed_fact) for sig in sigs_to_save]
+                        if dedupe
+                        else [],
+                    ):
+                        if dedupe:
+                            before = len(sigs_to_save)
+                            sigs_to_save, taken = self._drop_stored_facts(sigs_to_save)
+                            skipped += before - len(sigs_to_save)
+                            if dedupe_reinforce:
+                                reinforce_ids.extend(taken)
+                        save_results = (
+                            self._storage.save_batch(sigs_to_save) if sigs_to_save else []
+                        )
                 except Exception as exc:
                     logger.warning("[PDM] save_many storage batch failed: %s", exc)
                     errors += len(sigs_to_save)
@@ -612,6 +644,18 @@ class Memory:
         if too_long:
             result["too_long"] = too_long
         return result
+
+    def _drop_stored_facts(
+        self, sigs: builtins.list[SignatureRecord]
+    ) -> tuple[builtins.list[SignatureRecord], builtins.list[str]]:
+        """Split off the sigs whose fact is stored by now; also give the stored ids."""
+        from pdm_memory.storage.schema import hash_fact_text
+
+        stored = self._storage.find_by_hashes(
+            [hash_fact_text(sig.compressed_fact) for sig in sigs], user=self._user
+        )
+        fresh = [sig for sig in sigs if hash_fact_text(sig.compressed_fact) not in stored]
+        return fresh, [rec.id for rec in stored.values()]
 
     def export_json(
         self,

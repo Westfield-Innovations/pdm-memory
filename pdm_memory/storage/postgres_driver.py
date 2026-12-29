@@ -141,6 +141,37 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
                 conn.rollback()
             raise
 
+    _MAX_FACT_LOCKS = 256
+
+    @contextmanager
+    def fact_lock(self, user: str, fact_hashes: Sequence[str]) -> Generator[None]:
+        """
+        A transaction that holds an advisory lock per user and fact until it ends.
+
+        It must run inside ``transaction()``: a lone SELECT is committed by
+        ``_end_reads``, which would release the lock at once. Keys are taken in
+        order so two batches cannot wait on each other. A very large batch locks
+        a fixed set of buckets instead of one key per fact, to spare the lock table.
+        """
+        names = sorted(set(fact_hashes))
+        if len(names) > self._MAX_FACT_LOCKS:
+            names = sorted({f"bucket-{int(name[:8], 16) % self._MAX_FACT_LOCKS}" for name in names})
+        keys = sorted(
+            {
+                int.from_bytes(
+                    hashlib.blake2b(f"{user}\0{name}".encode(), digest_size=8).digest(),
+                    "big",
+                    signed=True,
+                )
+                for name in names
+            }
+        )
+        with self.transaction():
+            conn = self._conn()
+            for key in keys:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+            yield
+
     @contextmanager
     def read_snapshot(self) -> Generator[StoreSnapshot]:
         """One REPEATABLE READ, READ ONLY transaction, read through server-side cursors."""
