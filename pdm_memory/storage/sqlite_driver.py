@@ -47,6 +47,7 @@ from pdm_memory.storage.schema import (
     cursor_after,
     cursor_place,
     increment_set_clause,
+    like_patterns,
     link_insert_row,
     mapping_to_link,
     mapping_to_record,
@@ -210,6 +211,23 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
         row = self._conn().execute(query, (memory_id, user)).fetchone()
         return mapping_to_record(row) if row else None
 
+    @contextmanager
+    def _saving(self) -> Generator[Any]:
+        """
+        The connection for one write: saved whole, or undone when anything fails.
+
+        Without the rollback the failed write stays open and keeps the write lock
+        from every other connection. Inside ``transaction()`` that block decides.
+        """
+        conn = self._conn()
+        try:
+            yield conn
+            self._commit_if_idle(conn)
+        except BaseException:
+            if getattr(self._local, "txn_depth", 0) == 0:
+                conn.rollback()
+            raise
+
     def _commit_if_idle(self, conn: sqlite3.Connection) -> None:
         if getattr(self._local, "txn_depth", 0) == 0:
             conn.commit()
@@ -265,17 +283,16 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
 
     def save(self, sig: SignatureRecord) -> str:
         """Insert a new signature. Returns sig.id."""
-        conn = self._conn()
-        conn.execute(
-            _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
-        )
-        write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
-        # Upsert drawer record
-        conn.execute(
-            "INSERT OR IGNORE INTO pdm_drawers (domain, user, description) VALUES (?, ?, ?)",
-            (sig.drawer_domain, sig.user, ""),
-        )
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
+            )
+            write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
+            # Upsert drawer record
+            conn.execute(
+                "INSERT OR IGNORE INTO pdm_drawers (domain, user, description) VALUES (?, ?, ?)",
+                (sig.drawer_domain, sig.user, ""),
+            )
         logger.debug("[PDM-SQLite] Saved signature %s (P=%.1f)", sig.id, sig.p_magnitude)
         return sig.id
 
@@ -399,10 +416,14 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
 
         return result
 
+    # "+is_deleted" keeps SQLite off the (user, is_deleted) index, which it would
+    # otherwise pick here and read every active row on each save.
+    # The idempotency lookups leave it out: their index covers active rows only,
+    # and SQLite uses it only for a plain "is_deleted = 0".
     def find_by_hash(self, text_hash: str, user: str = "default") -> SignatureRecord | None:
         row = self._conn().execute(
             "SELECT * FROM pdm_signatures WHERE user = ? AND compressed_fact_hash = ? "
-            "AND is_deleted = 0 LIMIT 1",
+            "AND +is_deleted = 0 LIMIT 1",
             (user, text_hash),
         ).fetchone()
         return mapping_to_record(row) if row else None
@@ -419,7 +440,7 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
         unique: list[str] = list(dict.fromkeys(cleaned))
         placeholders = ",".join("?" for _ in unique)
         rows = self._conn().execute(
-            f"SELECT * FROM pdm_signatures WHERE user = ? AND is_deleted = 0 "
+            f"SELECT * FROM pdm_signatures WHERE user = ? AND +is_deleted = 0 "
             f"AND compressed_fact_hash IN ({placeholders})",
             [user, *unique],
         ).fetchall()
@@ -479,13 +500,13 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
 
         set_clause = ", ".join(f"{col} = ?" for col in prepared)
         values = list(prepared.values()) + [memory_id, user]
-        cur = self._conn().execute(
-            f"UPDATE pdm_signatures SET {set_clause} WHERE id = ? AND user = ?",
-            values,
-        )
-        if cur.rowcount and "intent_tags" in fields:
-            write_tags(self._conn(), [(user, memory_id, fields["intent_tags"])], dialect="sqlite")
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f"UPDATE pdm_signatures SET {set_clause} WHERE id = ? AND user = ?",
+                values,
+            )
+            if cur.rowcount and "intent_tags" in fields:
+                write_tags(conn, [(user, memory_id, fields["intent_tags"])], dialect="sqlite")
         if cur.rowcount == 0:
             logger.warning(
                 "[PDM-SQLite] update(%s) affected 0 rows (missing or wrong user=%s)",
@@ -511,10 +532,10 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
         if expect_verdict is not None:
             where += " AND verdict = ?"
             params.append(expect_verdict)
-        cur = self._conn().execute(
-            f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.execute(
+                f"UPDATE pdm_signatures SET {set_clause} WHERE {where}", values + params
+            )
         return cur.rowcount > 0
 
     def update_batch(
@@ -611,26 +632,24 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
         return results
 
     def delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            "UPDATE pdm_signatures SET is_deleted = 1, updated_at = ? "
-            "WHERE id = ? AND user = ? AND is_deleted = 0",
-            (_now_iso(), memory_id, user),
-        )
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                "UPDATE pdm_signatures SET is_deleted = 1, updated_at = ? "
+                "WHERE id = ? AND user = ? AND is_deleted = 0",
+                (_now_iso(), memory_id, user),
+            )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
-        conn = self._conn()
-        conn.execute(
-            "DELETE FROM pdm_signatures WHERE id = ? AND user = ?",
-            (memory_id, user),
-        )
-        conn.execute(
-            "DELETE FROM pdm_links WHERE user = ? AND (pressure_id = ? OR neighbor_id = ?)",
-            (user, memory_id, memory_id),
-        )
-        conn.execute("DELETE FROM pdm_tags WHERE pressure_id = ? AND user = ?", (memory_id, user))
-        self._commit_if_idle(conn)
+        with self._saving() as conn:
+            conn.execute(
+                "DELETE FROM pdm_signatures WHERE id = ? AND user = ?",
+                (memory_id, user),
+            )
+            conn.execute(
+                "DELETE FROM pdm_links WHERE user = ? AND (pressure_id = ? OR neighbor_id = ?)",
+                (user, memory_id, memory_id),
+            )
+            conn.execute("DELETE FROM pdm_tags WHERE pressure_id = ? AND user = ?", (memory_id, user))
 
     def cursor_after(self, rec: SignatureRecord) -> str:
         return cursor_after(rec)
@@ -645,6 +664,7 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
         include_deleted: bool = False,
         tag_any: builtins.list[str] | tuple[str, ...] | None = None,
         min_carried: float = 0.0,
+        fact_any: builtins.list[str] | tuple[str, ...] | None = None,
     ) -> builtins.list[SignatureRecord]:
         where = ["user = ?", "p_magnitude >= ?"]
         params: list = [user, min_pressure]
@@ -663,6 +683,11 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
                 f"AND word IN ({', '.join('?' * len(tags))}))"
             )
             params.extend([user, *tags])
+        patterns = like_patterns(fact_any)
+        if patterns:
+            either = " OR ".join(["compressed_fact LIKE ? ESCAPE '\\'"] * len(patterns))
+            where.append(f"({either})")
+            params.extend(patterns)
         if cursor_id:
             pressure, last_id = cursor_place(cursor_id, lambda memory_id: self._conn().execute(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND user = ?",
@@ -715,13 +740,13 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         if not rows:
             return 0
-        cur = self._conn().cursor()
-        cur.executemany(
-            "INSERT OR IGNORE INTO pdm_links (user, pressure_id, neighbor_id, kind, status_at_write, "
-            "v_at_write, written_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [link_insert_row(user, link) for link in rows],
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            cur = conn.cursor()
+            cur.executemany(
+                "INSERT OR IGNORE INTO pdm_links (user, pressure_id, neighbor_id, kind, status_at_write, "
+                "v_at_write, written_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [link_insert_row(user, link) for link in rows],
+            )
         return max(0, cur.rowcount)
 
     def links(
@@ -749,11 +774,11 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
     def save_coverage_gap(
         self, user: str, source: str, gap_from: datetime, gap_to: datetime
     ) -> int:
-        self._conn().execute(
-            "INSERT INTO pdm_coverage_gaps (user, source, gap_from, gap_to) VALUES (?, ?, ?, ?)",
-            (user, source, gap_from.isoformat(), gap_to.isoformat()),
-        )
-        self._commit_if_idle(self._conn())
+        with self._saving() as conn:
+            conn.execute(
+                "INSERT INTO pdm_coverage_gaps (user, source, gap_from, gap_to) VALUES (?, ?, ?, ?)",
+                (user, source, gap_from.isoformat(), gap_to.isoformat()),
+            )
         return 0  # Memory.report_coverage_gap amends local verdicts itself
 
     def claims(

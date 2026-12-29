@@ -668,7 +668,7 @@ class PortableStore:
             if found is None:
                 # A save that repeats a text returns the first memory's id and keeps no key.
                 found = self.driver.find_by_hash(
-                    hash_fact_text(text.strip()[:500]), user=collection_id
+                    hash_fact_text(text.strip()), user=collection_id
                 )
             return found.id if found else None
 

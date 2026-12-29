@@ -28,7 +28,12 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong
+
 logger = logging.getLogger(__name__)
+
+# The model reads the whole text or none of it: a cut one would lose its ending.
+MAX_MODEL_INPUT = 2000
 
 
 GENERATION_PROMPT = """You are a memory compression engine for an AI assistant.
@@ -59,6 +64,15 @@ Raw input to compress:
 """
 
 
+def claude_text(response: Any) -> str:
+    """The reply's text. Current models may put a thinking block before it."""
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+class SignatureModelError(RuntimeError):
+    """The provider refuses every call: a wrong key, no access, or a retired model."""
+
+
 @dataclass
 class AutoSignatureResult:
     compressed_fact: str
@@ -75,17 +89,17 @@ class AutoSignatureGenerator:
         llm_client: An OpenAI or Anthropic client instance.
                     The generator will duck-type to detect which one.
         model:      Model name override (defaults per provider).
-        max_tokens: Max tokens for the LLM response.
+        max_tokens: Max tokens for the LLM response, a Claude model's thinking included.
     """
 
     OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
-    ANTHROPIC_DEFAULT_MODEL = "claude-3-haiku-20240307"
+    ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5"
 
     def __init__(
         self,
         llm_client: Any,
         model: str | None = None,
-        max_tokens: int = 256,
+        max_tokens: int = 2048,
     ) -> None:
         self._client = llm_client
         self._model = model
@@ -100,9 +114,20 @@ class AutoSignatureGenerator:
             raw_text: The text to compress into a memory.
 
         Returns:
-            AutoSignatureResult or None on failure.
+            AutoSignatureResult, or None when this one text could not be compressed.
+
+        Raises:
+            TextTooLong: Over ``MAX_MODEL_INPUT`` characters, before the model is called.
+            SignatureModelError: The model or key is refused, so no text will work.
         """
-        prompt = GENERATION_PROMPT + raw_text.strip()[:2000]  # Cap input length
+        source_text = raw_text.strip()
+        if len(source_text) > MAX_MODEL_INPUT:
+            raise TextTooLong(
+                f"This text is {len(source_text)} characters; the model reads at most "
+                f"{MAX_MODEL_INPUT}. Nothing was saved.",
+                len(source_text),
+            )
+        prompt = GENERATION_PROMPT + source_text
 
         try:
             if self._provider == "openai":
@@ -113,7 +138,9 @@ class AutoSignatureGenerator:
                 logger.warning("[PDM-AutoSig] Unknown LLM provider; trying OpenAI API shape")
                 return self._call_openai(prompt)
         except Exception as e:
-            logger.warning("[PDM-AutoSig] Generation failed: %s", e)
+            if getattr(e, "status_code", None) in (401, 403, 404):
+                raise SignatureModelError(f"The signature model cannot be used: {e}") from e
+            logger.warning("[PDM-AutoSig] Generation failed: %s", type(e).__name__)
             return None
 
     # ------------------------------------------------------------------
@@ -138,8 +165,7 @@ class AutoSignatureGenerator:
             max_tokens=self._max_tokens,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = resp.content[0].text if resp.content else ""
-        return self._parse_response(raw)
+        return self._parse_response(claude_text(resp))
 
     # ------------------------------------------------------------------
     # Parsing
@@ -159,14 +185,21 @@ class AutoSignatureGenerator:
             import re
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             if not match:
-                logger.warning("[PDM-AutoSig] Could not parse JSON from: %s", raw[:200])
+                logger.warning("[PDM-AutoSig] No JSON in the %d-character answer", len(raw))
                 return None
             try:
                 data = json.loads(match.group(0))
             except json.JSONDecodeError:
                 return None
 
-        fact = str(data.get("compressed_fact", "")).strip()[:500]
+        fact = str(data.get("compressed_fact", "")).strip()
+        if len(fact) > MAX_TEXT_LENGTH:
+            logger.warning(
+                "[PDM-AutoSig] Model fact is %d characters; the limit is %d",
+                len(fact),
+                MAX_TEXT_LENGTH,
+            )
+            return None
         tags = data.get("intent_tags", [])
         if isinstance(tags, list):
             tags = [str(t).lower().strip() for t in tags if t][:5]
@@ -174,7 +207,7 @@ class AutoSignatureGenerator:
             tags = []
 
         if len(tags) < 3:
-            logger.warning("[PDM-AutoSig] LLM returned fewer than 3 tags: %s", tags)
+            logger.warning("[PDM-AutoSig] LLM returned %d tags, fewer than 3", len(tags))
 
         p_mag = float(data.get("p_magnitude", 50))
         p_mag = max(0.0, min(100.0, p_mag))

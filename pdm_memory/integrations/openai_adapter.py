@@ -34,6 +34,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pdm_memory.integrations.turn_saver import TurnSaveError, save_turn
+
 logger = logging.getLogger(__name__)
 
 
@@ -64,6 +66,7 @@ class PDMOpenAIClient:
         self._recall_k = recall_k
         self._auto_save = auto_save
         self._system_prompt = system_prompt
+        self.save_errors: list[TurnSaveError] = []
 
         from pdm_memory.integrations.context_manager import ContextWindowManager
         self._ctx_manager = ContextWindowManager(
@@ -93,6 +96,7 @@ class PDMOpenAIClient:
         Returns:
             The assistant's reply text.
         """
+        self.save_errors = []
         k = recall_k if recall_k is not None else self._recall_k
         should_save = save_reply if save_reply is not None else self._auto_save
         base_system = system_prompt or self._system_prompt
@@ -129,28 +133,10 @@ class PDMOpenAIClient:
         return reply_text
 
     def _save_turn(self, user_msg: str, assistant_reply: str) -> None:
-        """Save user message and assistant reply as memories."""
-        try:
-            if user_msg.strip():
-                self._memory.save(
-                    text=user_msg[:500],
-                    source="openai_chat",
-                    tags=["conversation", "user_input"],
-                    p_magnitude=40.0,
-                )
-        except Exception as e:
-            logger.warning("[PDM-OpenAI] Failed to save user message: %s", e)
-
-        try:
-            if assistant_reply.strip():
-                self._memory.save(
-                    text=assistant_reply[:500],
-                    source="openai_chat",
-                    tags=["conversation", "ai_reply"],
-                    p_magnitude=35.0,
-                )
-        except Exception as e:
-            logger.warning("[PDM-OpenAI] Failed to save assistant reply: %s", e)
+        """Save both sides of the turn; failures are listed in ``save_errors``."""
+        self.save_errors = save_turn(
+            self._memory, user_msg, assistant_reply, source="openai_chat"
+        )
 
 
 def wrap_openai(

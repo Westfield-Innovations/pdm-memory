@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from pdm_memory.ingest.auto_signature import SignatureModelError
 from pdm_memory.ingest.ingester import read_csv_rows
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,8 @@ class BatchProcessor:
         for attempt in range(self.max_retries + 1):
             try:
                 return ingester.ingest_rows(batch)
+            except SignatureModelError:
+                raise  # a retry cannot help
             except Exception as e:
                 last_error = e
                 if attempt < self.max_retries:

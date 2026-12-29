@@ -17,7 +17,7 @@ from __future__ import annotations
 import builtins
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -84,6 +84,20 @@ class StoreSnapshot:
         if table not in BACKUP_TABLES:
             raise ValueError(f"not a backup table: {table!r}")
         return self._fetch(table, user) if table in self._tables else iter(())
+
+
+def best_by_text(
+    rows: Iterable[SignatureRecord], words: Sequence[str], limit: int
+) -> list[SignatureRecord]:
+    """The *limit* rows whose text holds the most of *words* (lower-case), at least one."""
+    found = []
+    for rec in rows:
+        text = (rec.compressed_fact or "").lower()
+        hits = sum(word in text for word in words)
+        if hits:
+            found.append((hits, rec))
+    found.sort(key=lambda item: (item[0], item[1].p_magnitude, item[1].id), reverse=True)
+    return [rec for _, rec in found[:limit]]
 
 
 class BaseStorage(ABC):
@@ -189,6 +203,7 @@ class BaseStorage(ABC):
         include_deleted: bool = False,
         tag_any: Sequence[str] | None = None,
         min_carried: float = 0.0,
+        fact_any: Sequence[str] | None = None,
     ) -> builtins.list[SignatureRecord]:
         """
         List signatures ordered by ``p_magnitude DESC, id DESC``.
@@ -198,6 +213,7 @@ class BaseStorage(ABC):
         Optional ``tag_any``: prefer records whose ``intent_tags`` contain any token
         (drivers without native support may ignore or filter client-side).
         ``min_carried``: only rows whose carried number (P × V, 0–100) is at least this.
+        ``fact_any``: only rows whose text contains any of these, in any letter case.
         """
         ...
 
@@ -224,17 +240,11 @@ class BaseStorage(ABC):
         SQL drivers search the whole store; this fallback reads the 2,000 rows
         of highest pressure.
         """
-        found = []
-        for rec in self.list(
+        rows = self.list(
             user=user, limit=2_000, min_pressure=min_pressure, drawer=drawer,
             min_carried=min_carried,
-        ):
-            text = (rec.compressed_fact or "").lower()
-            hits = sum(word in text for word in words)
-            if hits:
-                found.append((hits, rec))
-        found.sort(key=lambda item: (item[0], item[1].p_magnitude, item[1].id), reverse=True)
-        return [rec for _, rec in found[:limit]]
+        )
+        return best_by_text(rows, words, limit)
 
     @property
     def sync_key(self) -> str:

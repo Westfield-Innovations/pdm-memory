@@ -169,6 +169,13 @@ class EventStoreMixin:
         ).fetchone()
         return event_from_row(row) if row else None
 
+    def lock_source_event(self, event_id: str) -> None:
+        """
+        Hold one event until the open transaction ends, so work on it runs one at a time.
+
+        Nothing to do here: a SQLite transaction already excludes other writers.
+        """
+
     def find_event_by_hash(
         self, content_hash: str, user: str = "default"
     ) -> SourceEventRecord | None:

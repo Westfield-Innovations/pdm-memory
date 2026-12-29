@@ -33,9 +33,9 @@ Wrapper (zero-config LLM integration):
 from __future__ import annotations
 
 import builtins
+import inspect
 import itertools
 import logging
-import math
 import os
 import warnings
 from collections.abc import Sequence
@@ -79,11 +79,13 @@ from pdm_memory.core.math import (
     weight_of,
 )
 from pdm_memory.core.reconcile import _utc, carried_state, merged_metadata, why_apart
+from pdm_memory.core.record_ids import asked_ids, names_any
 from pdm_memory.core.retrieval import (
     DEFAULT_DIVERSITY_BIAS,
     THETA_BASE_DEFAULT,
     RetrievalEngine,
 )
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong, require_text_fits
 from pdm_memory.core.signature import (
     REOPENED,
     UNVALIDATED,
@@ -110,7 +112,7 @@ from pdm_memory.models import (
     TorsionReport,
     Trajectory,
 )
-from pdm_memory.storage.base import BaseStorage
+from pdm_memory.storage.base import BaseStorage, best_by_text
 from pdm_memory.storage.schema import tag_words
 from pdm_memory.types import (
     HookEvent,
@@ -342,7 +344,8 @@ class Memory:
         Only the text you supply is stored — no AI call is made in this method.
 
         Args:
-            text:           The memory content (max 500 chars recommended).
+            text:           The memory content, at most 500 characters. Longer text raises
+                            ``TextTooLong`` and nothing is saved.
             source:         Origin label: "manual", "azus_chat", "csv", etc.
                             Use ``azus_chat`` only for Companion chat extract.
             tags:           Intent tags (3+ recommended for best retrieval;
@@ -376,7 +379,7 @@ class Memory:
         if not text or not text.strip():
             raise ValueError("Memory text cannot be empty.")
 
-        text = text.strip()[:500]
+        text = require_text_fits(text)
         if claim is not None:
             dedupe = False
 
@@ -453,7 +456,9 @@ class Memory:
 
         Returns:
             Dict with ``saved``, ``skipped``, ``errors`` counts, plus ``blocked``
-            (items a filter refused) when the memory has filters.
+            (items a filter refused) when the memory has filters, and
+            ``too_long`` (positions of items over 500 characters, counted in
+            ``errors``) when there are any.
         """
         from pdm_memory.storage.schema import hash_fact_text
 
@@ -461,6 +466,7 @@ class Memory:
         skipped = 0
         errors = 0
         blocked = 0
+        too_long: list[int] = []
         sigs_to_save: list[SignatureRecord] = []
         seen_idempotency_keys: set[str] = set()
         seen_hashes: set[str] = set()
@@ -471,7 +477,7 @@ class Memory:
         pending_hashes: list[str] = []
         for item in items:
             text = _item_text(item)
-            if not text:
+            if not text or len(text) > MAX_TEXT_LENGTH:
                 continue
             key = str(item.get("idempotency_key") or "").strip()
             if key:
@@ -494,11 +500,17 @@ class Memory:
         ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
 
         with ctx:
-            for item in items:
+            for position, item in enumerate(items):
                 try:
                     text = _item_text(item)
                     if not text:
                         errors += 1
+                        continue
+                    try:
+                        text = require_text_fits(text)
+                    except TextTooLong:
+                        errors += 1
+                        too_long.append(position)
                         continue
 
                     idempotency_key = str(item.get("idempotency_key") or "").strip()
@@ -597,6 +609,8 @@ class Memory:
         result = {"saved": saved, "skipped": skipped, "errors": errors}
         if self._filters:
             result["blocked"] = blocked
+        if too_long:
+            result["too_long"] = too_long
         return result
 
     def export_json(
@@ -726,7 +740,7 @@ class Memory:
 
         Args:
             memory_id:   Target signature UUID.
-            text:        New fact text (max 500 chars).
+            text:        New fact text (max 500 chars; longer text is refused).
             tags:        Replacement intent tags (recomputes domain).
             p_magnitude: Refused: P is written only at ingest (PDM v1.9 change 3).
                          Kept so an old call fails with that reason.
@@ -750,7 +764,7 @@ class Memory:
             raise ValueError(f"Memory '{memory_id}' not found for user '{self._user}'")
 
         if text is not None and text.strip():
-            marks = self._check_filters(text.strip()[:500])
+            marks = self._check_filters(require_text_fits(text))
             if marks:
                 metadata = {**(metadata or {}), "filters": marks}
 
@@ -994,33 +1008,88 @@ class Memory:
         as_of = resumed_at or as_of or datetime.now(tz=timezone.utc)
         page_size = max(1, page_size)
         words = RetrievalEngine._cue_words(cue) if cue else []
+        ids = asked_ids(cue)
+        # A store written before ``fact_any`` is searched by tags, as before.
+        by_text = "fact_any" in inspect.signature(self._storage.list).parameters
 
-        def pages(tags: builtins.list[str] | None, cursor: str | None):
+        def fetch(
+            tags: builtins.list[str] | None,
+            cursor: str | None,
+            text: builtins.list[str] | None = None,
+        ):
             while True:
                 batch = self._storage.list(
                     user=self._user, limit=page_size, min_pressure=min_pressure,
                     drawer=area, cursor_id=cursor, tag_any=tags, min_carried=theta,
+                    **({"fact_any": text} if text else {}),
                 )
                 yield from batch
                 if len(batch) < page_size:
                     return
                 cursor = self._storage.cursor_after(batch[-1])
 
+        downloaded: builtins.list[SignatureRecord] = []
+        source = fetch(None, None)
+
+        def scan():
+            """Every row over the gate in order, each downloaded once per question."""
+            for place in itertools.count():
+                if place == len(downloaded):
+                    rec = next(source, None)
+                    if rec is None:
+                        return
+                    downloaded.append(rec)
+                yield downloaded[place]
+
+        def pages_of_scan(
+            tags: builtins.list[str] | None,
+            cursor: str | None,
+            text: builtins.list[str] | None = None,
+        ):
+            # A cursor whose row is gone starts over: a repeat is better than a gap.
+            if cursor and any(self._storage.cursor_after(rec) == cursor for rec in scan()):
+                rows = itertools.islice(
+                    itertools.dropwhile(lambda rec: self._storage.cursor_after(rec) != cursor, scan()), 1, None
+                )
+            else:
+                rows = scan()
+            wanted = set(tags or ())
+            for rec in rows:
+                if wanted and not wanted & set(tag_words(rec.intent_tags)):
+                    continue
+                fact = (rec.compressed_fact or "").lower()
+                if text and not any(word in fact for word in text):
+                    continue
+                yield rec
+
+        # A store that filters after downloading would download its list again for
+        # each route below.
+        pages = pages_of_scan if getattr(self._storage, "filters_locally", False) else fetch
+
         # The rows whose text answers the cue best go first: no number of rows
         # sharing one tag, nor the budget, can keep them out.
-        by_text = self._storage.search_text(
-            RetrievalEngine._cue_terms(cue), user=self._user, limit=TEXT_CANDIDATES,
-            min_pressure=min_pressure, drawer=area, min_carried=theta,
-        ) if words else []
-        in_text = {r.id for r in by_text}
+        terms = RetrievalEngine._cue_terms(cue) if words else []
+        if not terms:
+            best = []
+        elif pages is fetch:
+            best = self._storage.search_text(
+                terms, user=self._user, limit=TEXT_CANDIDATES,
+                min_pressure=min_pressure, drawer=area, min_carried=theta,
+            )
+        else:
+            best = best_by_text(scan(), terms, TEXT_CANDIDATES)
+        best_ids = {r.id for r in best}
+
         # Too few tagged rows over the gate: the whole scope joins, tagged rows first.
         probe: builtins.list[SignatureRecord] = []
-        if words and phase in (None, "X", "P", "L"):
+        if words and phase in (None, "N", "I", "X", "P", "W", "L"):
             probe = list(itertools.islice(pages(words, None), LISTING_MIN))
-        listing = not words or phase in ("P", "L") or (phase in (None, "X") and len(probe) < LISTING_MIN)
+        listing = not words or phase in ("P", "W", "L") or (
+            phase in (None, "N", "I", "X") and len(probe) < LISTING_MIN
+        )
         routes = ([ROUTE_TAGS] if words else []) + ([ROUTE_AREA] if area else [])
         cue_words = set(words)
-        if any(cue_words.isdisjoint(tag_words(r.intent_tags)) for r in by_text):
+        if any(cue_words.isdisjoint(tag_words(r.intent_tags)) for r in best):
             routes.append(ROUTE_TEXT)
         if listing:
             routes.append(ROUTE_LISTING)
@@ -1029,35 +1098,79 @@ class Memory:
             """*rows*, or those after the last one a continuation of *step* has seen."""
             start = 0
             if phase == step and after:
-                ids = [r.id for r in rows]
+                places = [r.id for r in rows]
                 place, _, seen = after.partition(":")
                 if not place.isdigit():
                     place, seen = "0", after
                 # The last row seen is gone: the next one has taken its place.
-                start = ids.index(seen) + 1 if seen in ids else int(place)
+                start = places.index(seen) + 1 if seen in places else int(place)
             return ((step, r) for r in rows[start:])
 
         def mark(step: str, rec: SignatureRecord) -> str:
             """Where *step* stopped, in a form that outlives *rec*."""
-            if step in ("T", "L"):
+            if step not in ("X", "P"):
                 return self._storage.cursor_after(rec)
-            rows = by_text if step == "X" else probe
+            rows = best if step == "X" else probe
             return f"{[r.id for r in rows].index(rec.id)}:{rec.id}"
 
+        def in_text(rec: SignatureRecord) -> bool:
+            return by_text and names_any(rec.compressed_fact or "", (), ids)
+
+        def by_tag(rec: SignatureRecord) -> bool:
+            return bool(ids & set(tag_words(rec.intent_tags)))
+
+        def named_rows():
+            """Rows naming the asked record, before any limit can fill up with others."""
+            if by_text and phase in (None, "N"):
+                yield from (("N", r) for r in pages(None, after, sorted(ids)) if in_text(r))
+            yield from (
+                ("I", r)
+                for r in pages(sorted(ids), after if phase == "I" else None)
+                if by_tag(r) and not in_text(r)
+            )
+
         def stream():
-            if phase in (None, "X"):
-                yield from rest(by_text, "X")
+            if ids and phase in (None, "N", "I"):
+                yield from named_rows()
+            if phase in (None, "N", "I", "X"):
+                yield from ((s, r) for s, r in rest(best, "X") if not (in_text(r) or by_tag(r)))
+            for step, rec in other_rows():
+                if rec.id not in best_ids and not (in_text(rec) or by_tag(rec)):
+                    yield step, rec
+
+        def other_rows():
             if not listing:
-                tagged_rows = pages(words, after if phase == "T" else None)
-                yield from (("T", r) for r in tagged_rows if r.id not in in_text)
+                if phase != "F":
+                    start_after = after if phase == "T" else None
+                    yield from (("T", r) for r in pages(words, start_after))
+                # Many rows carry the tag; one that only says the word still counts.
+                if by_text:
+                    first_words = set(words[:32])
+                    yield from (
+                        ("F", r)
+                        for r in pages(None, after if phase == "F" else None, words)
+                        if not first_words & set(tag_words(r.intent_tags))
+                    )
                 return
             if phase != "L":
-                yield from ((s, r) for s, r in rest(probe, "P") if r.id not in in_text)
-            tagged = {r.id for r in probe}
+                if phase != "W":
+                    yield from rest(probe, "P")
+            seen = {r.id for r in probe}
+            # Rows that say a word of the cue come before the rest of the scope,
+            # so a small budget is not spent before it reaches them.
+            if by_text and words:
+                if phase != "L":
+                    for rec in pages(None, after if phase == "W" else None, words):
+                        if rec.id not in seen:
+                            seen.add(rec.id)
+                            yield "W", rec
+                if phase in ("W", "L"):
+                    # Those an earlier part of this question has read.
+                    seen.update(r.id for r in pages(None, None, words))
             yield from (
                 ("L", r)
                 for r in pages(None, after if phase == "L" else None)
-                if r.id not in tagged and r.id not in in_text
+                if r.id not in seen
             )
 
         survivors: builtins.list[SignatureRecord] = []
@@ -1104,7 +1217,11 @@ class Memory:
         try:
             links = self._storage.links(self._user, [h.id for h in hits], side="out")
         except NotImplementedError:
-            return  # not computed: action_status stays UNVALIDATED
+            # No links here: context stays None. A store may still say whether
+            # the support is in doubt (the cloud server does).
+            for hit in hits:
+                hit.support_in_doubt = records[hit.id].support_in_doubt
+            return
         neighbours = self._storage.get_many(
             list({link.neighbor_id for link in links}), user=self._user
         )
@@ -1557,6 +1674,9 @@ class Memory:
                 evidence_tags=evidence_tags,
                 evidence_shape=evidence_shape,
             )
+            if not tags:
+                # About the same thing as its target; a cloud store needs tags.
+                tags = list(rec.intent_tags or []) or None
             meta = {**(meta or {}), "contrary_to": target_id}
             evidence_id = self.save(
                 text,
@@ -1646,7 +1766,7 @@ class Memory:
 
         if not text:
             raise ValueError("Contrary evidence text cannot be empty.")
-        return text[:500], tags, meta, shape
+        return require_text_fits(text), tags, meta, shape
 
     def delete(self, memory_id: str) -> bool:
 
@@ -1688,9 +1808,9 @@ class Memory:
         rec_b = self._storage.get(signature_b_id, user=self._user)
         if rec_a is None or rec_b is None:
             raise ValueError("One or both signatures not found")
-        text = reconciled_text.strip()[:500]
-        if not text:
+        if not reconciled_text.strip():
             raise ValueError("reconciled_text cannot be empty")
+        text = require_text_fits(reconciled_text)
 
         winner, other = sorted(
             (rec_a, rec_b),
@@ -2272,6 +2392,7 @@ class Memory:
         llm_client: Any | None = None,
         batch_size: int = 50,
         on_progress: Any | None = None,
+        llm_model: str | None = None,
         *,
         dedupe: bool = True,
     ) -> dict[str, int]:
@@ -2294,11 +2415,16 @@ class Memory:
                          If None, raw text ingestion is used.
             batch_size:  Records per processing batch (Task 3.3).
             on_progress: Optional callback(processed: int, total: int).
+            llm_model:   Model for ``llm_client``. Default: a small one per provider.
             dedupe:      Skip a row whose text is already stored, as :meth:`save_many` does.
 
         Returns:
             Dict with keys: saved, skipped (no text, or already stored), errors, plus ``blocked`` (rows a
             filter refused) when the memory has filters.
+
+        Raises:
+            SignatureModelError: The provider refuses the model or the key. The
+                import stops there; rows before that one are already saved.
         """
         from pdm_memory.ingest.batch import BatchProcessor
         from pdm_memory.ingest.ingester import DataIngester
@@ -2308,6 +2434,7 @@ class Memory:
             user=self._user,
             mapping=mapping,
             llm_client=llm_client,
+            llm_model=llm_model,
             check=self._check_filters if self._filters else None,
             dedupe=dedupe,
         )
@@ -2691,7 +2818,7 @@ class Memory:
                 raise ValueError("Memory text cannot be empty.")
             from pdm_memory.storage.schema import encode_compressed_fact
 
-            trimmed = text.strip()[:500]
+            trimmed = require_text_fits(text)
             store_raw = getattr(self._storage, "store_raw", True)
             stored, text_hash = encode_compressed_fact(trimmed, store_raw=store_raw)
             fields["compressed_fact"] = stored
@@ -2932,8 +3059,8 @@ class Memory:
 
 
 def _item_text(item: dict[str, Any]) -> str:
-    """The text of a batch item as :meth:`Memory.save` keeps it, so every check sees what is stored."""
-    return str(item.get("text") or item.get("compressed_fact") or "").strip()[:500]
+    """The text of a batch item as :meth:`Memory.save` keeps it."""
+    return str(item.get("text") or item.get("compressed_fact") or "").strip()
 
 
 def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]:
@@ -2946,7 +3073,7 @@ def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]
         parsed = datetime.fromisoformat(as_of)
     except ValueError:
         parsed = None
-    if parsed is None or phase not in ("X", "T", "P", "L") or not last:
+    if parsed is None or phase not in ("N", "I", "X", "T", "F", "P", "W", "L") or not last:
         raise ValueError("Not a continuation this memory wrote.")
     return parsed, phase, last
 

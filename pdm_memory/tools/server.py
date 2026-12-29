@@ -11,17 +11,21 @@ PDM Explorer — local FastAPI dashboard for visualizing memory physics.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong
 from pdm_memory.memory import Memory
 from pdm_memory.models import TorsionReport
 from pdm_memory.tools.explorer_actions import (
@@ -36,6 +40,30 @@ RESONANCE_LINK_THRESHOLD = 0.35
 MAX_LINKS = 400
 
 
+def _content_security_policy() -> str:
+    """
+    Only the Explorer's own script and d3 may run, so HTML that slips out of a
+    memory stays inert. The page's script is named by its hash: allowing inline
+    scripts would allow an injected one too.
+    """
+    page = STATIC_DIR / "index.html"
+    # Text mode turns CRLF into LF, as the browser does before it hashes.
+    html = page.read_text(encoding="utf-8") if page.is_file() else ""
+    hashes = " ".join(
+        f"'sha256-{base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
+        for script in re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+    )
+    return (
+        "default-src 'none'; "
+        f"script-src {hashes} https://cdn.jsdelivr.net/npm/d3@7; "
+        "style-src 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+
+
 class ReinforceBody(BaseModel):
     coupling_score: float = Field(default=0.65, ge=0.0, le=1.0)
 
@@ -44,7 +72,7 @@ class ResolveTorsionBody(BaseModel):
     signature_a_id: str
     signature_b_id: str
     use_ai: bool = True
-    reconciled_text: str | None = Field(default=None, max_length=500)
+    reconciled_text: str | None = None  # length is checked after stripping, by the save
 
 
 def _tag_jaccard(a: list[str], b: list[str]) -> float:
@@ -155,6 +183,15 @@ def create_app(
     )
     app.state.store = store
     app.state.user = user
+
+    policy = _content_security_policy()
+
+    @app.middleware("http")
+    async def add_policy(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if not request.url.path.startswith(("/docs", "/redoc")):  # FastAPI's own pages
+            response.headers["Content-Security-Policy"] = policy
+        return response
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -307,7 +344,7 @@ def create_app(
             conflict_kind = report.conflict_kind if report else "semantic"
 
             if body.reconciled_text and body.reconciled_text.strip():
-                reconciled = body.reconciled_text.strip()[:500]
+                reconciled = body.reconciled_text.strip()
                 method = "manual"
             else:
                 reconciled, method = generate_reconciliation(
@@ -318,11 +355,20 @@ def create_app(
                     use_ai=body.use_ai,
                 )
 
-            new_id = mem.reconcile_torsion(
-                body.signature_a_id,
-                body.signature_b_id,
-                reconciled,
-            )
+            try:
+                new_id = mem.reconcile_torsion(
+                    body.signature_a_id,
+                    body.signature_b_id,
+                    reconciled,
+                )
+            except TextTooLong as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"The merged note would be {exc.length} characters; the limit is "
+                        f"{MAX_TEXT_LENGTH}. Both notes were kept. Write a shorter merged note."
+                    ),
+                ) from None
             now = datetime.now(tz=timezone.utc)
             new_node = _node_payload(mem, new_id, now)
 

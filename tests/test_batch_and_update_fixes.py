@@ -29,13 +29,14 @@ def cloud():
     return Memory(storage=FakeCompanion(), user=USER)
 
 
-def test_a_long_text_is_cut_and_saved_once(mem):
-    text = "long fact " * 60 + "tail"
-    counts = [mem.save_many([{"text": text, "tags": TAGS}]) for _ in range(3)]
+def test_a_long_text_never_piles_up(mem):
+    # Refused, as save() does; outer spaces do not count toward the limit.
+    items = [{"text": "long fact " * 60 + "tail"}, {"text": f"  {'x' * 500}  "}]
+    counts = [mem.save_many([{**item, "tags": TAGS} for item in items]) for _ in range(3)]
     assert [c["saved"] for c in counts] == [1, 0, 0]
+    assert all((c["errors"], c["too_long"]) == (1, [0]) for c in counts)
     (rec,) = mem._storage.list(user=USER)
-    assert rec.compressed_fact == text[:500]
-    assert mem.save(text, tags=TAGS) == rec.id
+    assert rec.compressed_fact == "x" * 500
 
 
 def _rec(user, text, memory_id=None):

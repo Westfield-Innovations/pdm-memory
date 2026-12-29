@@ -215,3 +215,16 @@ def test_cloud_retrieve_writes_nothing_and_is_unvalidated_for_action(mem, router
     assert hit.action_status == "UNVALIDATED"
     mem.recall("north flare")
     assert [w.call_count for w in writes] == [0, 0, 0]
+
+
+def test_cloud_recall_reports_the_servers_answer(mem, router):
+    router.get(f"{API}/signatures").mock(
+        return_value=httpx.Response(
+            200, json={"signatures": [_row("s1", support_in_doubt=True)]}
+        )
+    )
+    result = mem.retrieve("north flare", as_of=NOW + timedelta(hours=1))
+    (hit,) = result.hits
+    assert hit.support_in_doubt is True
+    assert hit.context is None
+    assert hit.action_status == "UNVALIDATED"

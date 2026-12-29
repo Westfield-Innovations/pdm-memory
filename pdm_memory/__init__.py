@@ -25,6 +25,7 @@ See README.md for full documentation.
 
 from pdm_memory.claims import Claim, ClaimResult, SettlementReport
 from pdm_memory.core.alignment import verify
+from pdm_memory.core.text_limit import MAX_TEXT_LENGTH, TextTooLong
 from pdm_memory.core.math import MEMORY_SHAPE_KEY, SHAPE_HALF_LIVES
 from pdm_memory.core.signature import (
     ContraryEvidenceResult,
@@ -72,6 +73,8 @@ from pdm_memory.storage.factory import create_storage, register_storage
 
 __version__ = "0.3.1"
 __all__ = [
+    "MAX_TEXT_LENGTH",
+    "TextTooLong",
     "ActionReceipt",
     "AlignmentReport",
     "BoundaryCard",

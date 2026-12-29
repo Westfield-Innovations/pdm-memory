@@ -94,6 +94,9 @@ class SignatureRecord:
     updated_at: datetime | None = None
     # A cloud row only: the id this memory has in the store it was pushed from.
     origin_id: str = ""
+    # The cloud server's answer for this memory; never stored or sent back.
+    # None when the store did not say.
+    support_in_doubt: bool | None = None
 
     def __post_init__(self) -> None:
         if self.created_at is None:

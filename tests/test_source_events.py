@@ -770,3 +770,163 @@ class TestConcurrentIdempotency:
 
         assert not errors, f"save_source_event raised under contention: {errors}"
         assert len(set(results)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Long text becomes linked parts, never a cut note
+# ---------------------------------------------------------------------------
+
+from pdm_memory import TextTooLong
+from pdm_memory.event_log import EventLog
+
+
+
+def _numbered_text() -> str:
+    return " ".join(f"Review {number} moved to a later day without notice." for number in range(24))
+
+
+@pytest.fixture()
+def event_log(tmp_path):
+    memory = Memory(
+        storage=EventfulSQLiteDriver(db_path=str(tmp_path / "parts.db")), user="default"
+    )
+    yield EventLog(memory)
+    memory.close()
+
+
+def _record_text(event_log, text):
+    event = event_log.event(
+        event_type="chat_message",
+        occurred_at=OCCURRED,
+        source_system="azus_chat",
+        raw_reference="chat:1:msg:1",
+    )
+    return event_log.record(event, payload=text)
+
+
+def test_long_event_becomes_linked_parts(event_log):
+    text = _numbered_text() + " DO NOT RELEASE"
+    assert len(text) > 1100
+    event_id = _record_text(event_log, text)
+    facts = sorted(
+        event_log.extract_signatures(event_id, text), key=lambda fact: fact.metadata["part"]
+    )
+    assert len(facts) >= 3
+    joined = " ".join(fact.compressed_fact for fact in facts)
+    assert joined.split() == text.split()
+    assert joined.endswith("DO NOT RELEASE")
+    parts = sorted((fact.metadata["part"], fact.metadata["parts"]) for fact in facts)
+    assert parts == [(number, len(facts)) for number in range(1, len(facts) + 1)]
+    assert {fact.id for fact in event_log.signatures_for(event_id)} == {fact.id for fact in facts}
+
+
+def test_short_event_has_no_part_metadata(event_log):
+    event_id = _record_text(event_log, "Orion review moved to Friday.")
+    (fact,) = event_log.extract_signatures(event_id, "Orion review moved to Friday.")
+    assert "part" not in fact.metadata and "parts" not in fact.metadata
+
+
+def test_extraction_that_stops_halfway_leaves_nothing(event_log, monkeypatch):
+    text = _numbered_text()
+    event_id = _record_text(event_log, text)
+    storage = event_log._storage
+    real_link = storage.link_signature
+    calls = []
+
+    def flaky_link(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("stopped halfway")
+        return real_link(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "link_signature", flaky_link)
+    with pytest.raises(RuntimeError, match="stopped halfway"):
+        event_log.extract_signatures(event_id, text)
+    assert event_log.signatures_for(event_id) == []
+    assert event_log._memory.count() == 0
+
+    monkeypatch.setattr(storage, "link_signature", real_link)
+    assert len(event_log.extract_signatures(event_id, text)) >= 3
+
+
+def test_event_over_twenty_parts_is_refused(event_log):
+    text = "x" * 10_001
+    event_id = _record_text(event_log, text)
+    with pytest.raises(TextTooLong):
+        event_log.extract_signatures(event_id, text)
+    assert event_log.signatures_for(event_id) == []
+    assert event_log._storage.get_source_event(event_id) is not None
+
+
+def test_long_fact_is_refused_before_anything_is_written(event_log):
+    event = event_log.event(raw_reference="chat:2:msg:1")
+    facts = [{"text": "A short fact."}, {"text": "a" * 501 + " DO NOT RELEASE"}]
+    with pytest.raises(TextTooLong):
+        event_log.ingest(event=event, facts=facts, payload="p")
+    assert event_log._memory.count() == 0
+    assert event_log._storage.list_source_events(user="default") == []
+
+
+def _record_as(event_log, text, reference):
+    event = event_log.event(
+        event_type="chat_message",
+        occurred_at=OCCURRED,
+        source_system="azus_chat",
+        raw_reference=reference,
+    )
+    return event_log.record(event, payload=text)
+
+
+def _part_numbers(facts):
+    return sorted((fact.metadata["part"], fact.metadata["parts"]) for fact in facts)
+
+
+def test_events_that_share_a_part_each_keep_all_their_parts(event_log):
+    opening = "Same opening sentence here. " * 17
+    first = opening + "first " * 40
+    second = opening + "second " * 40
+    event_log.extract_signatures(_record_as(event_log, first, "chat:1:msg:1"), first)
+    facts = event_log.extract_signatures(_record_as(event_log, second, "chat:1:msg:2"), second)
+    assert _part_numbers(facts) == [(1, 2), (2, 2)]
+
+
+def test_an_event_that_repeats_a_part_keeps_every_copy(event_log):
+    text = "x" * 1500
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    assert _part_numbers(facts) == [(1, 3), (2, 3), (3, 3)]
+    again = event_log.extract_signatures(event_id, text, force=True)
+    assert {fact.id for fact in again} == {fact.id for fact in facts}
+
+
+def test_forgotten_parts_can_be_extracted_again(event_log):
+    text = "x" * 1200
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    event_log._memory.delete(facts[0].id)
+    assert len(event_log.extract_signatures(event_id, text, force=True)) == 3
+    for fact in event_log.signatures_for(event_id):
+        event_log._memory.delete(fact.id)
+    again = event_log.extract_signatures(event_id, text)
+    assert _part_numbers(again) == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_simultaneous_extractions_keep_one_set_of_parts(event_log):
+    from concurrent.futures import ThreadPoolExecutor
+
+    text = "x" * 1200
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: event_log.extract_signatures(event_id, text), range(4)))
+    assert _part_numbers(event_log.signatures_for(event_id)) == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_parts_come_back_in_reading_order(event_log):
+    text = " ".join(f"Item {number} is on the list for the crew today." for number in range(100))
+    event_id = _record_as(event_log, text, "chat:1:msg:1")
+    facts = event_log.extract_signatures(event_id, text)
+    assert len(facts) >= 8
+    assert " ".join(fact.compressed_fact for fact in facts) == text
+    again = event_log.extract_signatures(event_id, text)
+    assert [fact.id for fact in again] == [fact.id for fact in facts]
+    assert [fact.id for fact in event_log.signatures_for(event_id)] == [fact.id for fact in facts]

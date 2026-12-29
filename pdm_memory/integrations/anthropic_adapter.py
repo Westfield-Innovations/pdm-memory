@@ -21,7 +21,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pdm_memory.ingest.auto_signature import AutoSignatureGenerator, claude_text
+from pdm_memory.integrations.turn_saver import TurnSaveError, save_turn
+
 logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = AutoSignatureGenerator.ANTHROPIC_DEFAULT_MODEL
 
 
 class PDMAnthropicClient:
@@ -38,7 +43,7 @@ class PDMAnthropicClient:
         self,
         anthropic_client: Any,
         memory: Any,
-        model: str = "claude-3-haiku-20240307",
+        model: str = DEFAULT_MODEL,
         max_memory_tokens: int = 1500,
         recall_k: int = 5,
         auto_save: bool = True,
@@ -51,6 +56,7 @@ class PDMAnthropicClient:
         self._recall_k = recall_k
         self._auto_save = auto_save
         self._system_prompt = system_prompt
+        self.save_errors: list[TurnSaveError] = []
 
         from pdm_memory.integrations.context_manager import ContextWindowManager
         self._ctx_manager = ContextWindowManager(
@@ -65,7 +71,7 @@ class PDMAnthropicClient:
         system_prompt: str | None = None,
         recall_k: int | None = None,
         save_reply: bool | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         **anthropic_kwargs: Any,
     ) -> str:
         """
@@ -77,12 +83,13 @@ class PDMAnthropicClient:
             system_prompt: Override the base system prompt.
             recall_k:     Override the number of memories to recall.
             save_reply:   Override whether to save this exchange to memory.
-            max_tokens:   Max tokens for Claude's response.
+            max_tokens:   Max tokens for Claude's response, its thinking included.
             **anthropic_kwargs: Passed to anthropic.messages.create().
 
         Returns:
             The assistant's reply text.
         """
+        self.save_errors = []
         k = recall_k if recall_k is not None else self._recall_k
         should_save = save_reply if save_reply is not None else self._auto_save
         base_system = system_prompt or self._system_prompt
@@ -105,7 +112,9 @@ class PDMAnthropicClient:
             messages=[{"role": "user", "content": message}],
             **anthropic_kwargs,
         )
-        reply_text = response.content[0].text if response.content else ""
+        reply_text = claude_text(response)
+        if not reply_text:
+            logger.warning("[PDM-Anthropic] No text in the reply (%s)", response.stop_reason)
 
         # Step 4: Save this turn to memory
         if should_save:
@@ -118,33 +127,16 @@ class PDMAnthropicClient:
         return reply_text
 
     def _save_turn(self, user_msg: str, assistant_reply: str) -> None:
-        try:
-            if user_msg.strip():
-                self._memory.save(
-                    text=user_msg[:500],
-                    source="anthropic_chat",
-                    tags=["conversation", "user_input"],
-                    p_magnitude=40.0,
-                )
-        except Exception as e:
-            logger.warning("[PDM-Anthropic] Failed to save user message: %s", e)
-
-        try:
-            if assistant_reply.strip():
-                self._memory.save(
-                    text=assistant_reply[:500],
-                    source="anthropic_chat",
-                    tags=["conversation", "ai_reply"],
-                    p_magnitude=35.0,
-                )
-        except Exception as e:
-            logger.warning("[PDM-Anthropic] Failed to save assistant reply: %s", e)
+        """Save both sides of the turn; failures are listed in ``save_errors``."""
+        self.save_errors = save_turn(
+            self._memory, user_msg, assistant_reply, source="anthropic_chat"
+        )
 
 
 def wrap_anthropic(
     api_key: str,
     memory: Any,
-    model: str = "claude-3-haiku-20240307",
+    model: str = DEFAULT_MODEL,
     max_memory_tokens: int = 1500,
     recall_k: int = 5,
     system_prompt: str = "You are a helpful AI assistant.",

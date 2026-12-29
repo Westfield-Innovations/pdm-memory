@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.core.text_limit import require_text_fits, split_text
 from pdm_memory.storage.event_hash import compute_content_hash
 from pdm_memory.storage.schema import hash_fact_text
 from pdm_memory.storage.events import (
@@ -132,6 +134,14 @@ class PayloadMismatch(ValueError):
     part of — the same integrity question ``ContentHashMismatch`` answers on
     Companion's ingest side.
     """
+
+
+def _stored_hash(record: SignatureRecord) -> str:
+    """The hash of a stored text, also when the store keeps only the hash."""
+    fact = record.compressed_fact or ""
+    if fact.startswith("[HASH:") and fact.endswith("]"):
+        return fact[len("[HASH:") : -1]
+    return hash_fact_text(fact)
 
 
 class EventLog:
@@ -228,8 +238,10 @@ class EventLog:
         return self._storage.list_source_events(user=self._user, limit=limit)
 
     def signatures_for(self, event_id: str) -> list[SignatureRecord]:
+        """An event's signatures, strongest first; the parts of a split text in reading order."""
         self._require_events()
-        return self._storage.signatures_for_event(event_id, user=self._user)
+        found = self._storage.signatures_for_event(event_id, user=self._user)
+        return sorted(found, key=lambda record: record.metadata.get("part") or 0)
 
     def extract_signatures(
         self,
@@ -238,6 +250,7 @@ class EventLog:
         *,
         llm_client: Any | None = None,
         force: bool = False,
+        llm_model: str | None = None,
     ) -> list[SignatureRecord]:
         """
         Turn one event's own text into a signature, checked and linked.
@@ -263,7 +276,13 @@ class EventLog:
         wraps ``pdm_memory.ingest.auto_signature.AutoSignatureGenerator``
         to compress *text* into a fact; omitted, *text* itself becomes the
         signature verbatim — the same "raw text ingestion" fallback
-        ``Memory.ingest`` uses when it has no LLM client either.
+        ``Memory.ingest`` uses when it has no LLM client either. ``llm_model``
+        picks the client's model; one the provider refuses raises
+        ``SignatureModelError``. Without a client, a text over 500 characters
+        becomes several linked signatures, split at sentence ends where it
+        can, each with metadata ``part`` and ``parts``. All of them are saved
+        together or not at all, and a text needing more than 20 parts raises
+        ``TextTooLong`` before anything is written.
 
         Idempotent by default: an event that already has signatures returns
         them rather than extracting a second one. ``force=True`` extracts
@@ -301,35 +320,64 @@ class EventLog:
             )
 
         if not force:
-            existing = self._storage.signatures_for_event(event_id, user=self._user)
+            existing = self.signatures_for(event_id)
             if existing:
                 return existing
 
         if llm_client is not None:
             from pdm_memory.ingest.auto_signature import AutoSignatureGenerator
 
-            result = AutoSignatureGenerator(llm_client).generate(text)
+            result = AutoSignatureGenerator(llm_client, model=llm_model).generate(text)
             if result is None:
                 return []
-            compressed_fact = result.compressed_fact
+            parts = [result.compressed_fact]
             tags = result.intent_tags
             p_magnitude = result.p_magnitude
         else:
-            compressed_fact = text.strip()[:500]
+            parts = split_text(text)  # raises TextTooLong before anything is written
             tags = []
             p_magnitude = 50.0
 
-        if not compressed_fact:
+        parts = [part for part in parts if part]
+        if not parts:
             return []
 
-        memory_id = self._memory.save(
-            compressed_fact, tags=tags, p_magnitude=p_magnitude
-        )
-        self._storage.link_signature(
-            memory_id, source_event_id=event_id, user=self._user
-        )
+        # All parts and their links are one unit: a stop halfway leaves no
+        # partial set, and a rerun finds the event with no signatures.
+        txn = getattr(self._storage, "transaction", None)
+        ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
+        split = len(parts) > 1
+        with ctx:
+            # A part belongs to its event, so it is matched by its place there and never
+            # by its text alone: another event's equal part keeps its own link. Read
+            # under the event's lock, so a second extraction sees the first one's parts.
+            self._storage.lock_source_event(event_id)
+            present = self.signatures_for(event_id)
+            if present and not force:
+                return present
+            held = (
+                {
+                    (rec.metadata.get("part"), rec.metadata.get("parts"), _stored_hash(rec))
+                    for rec in present
+                }
+                if split
+                else set()
+            )
+            for number, part in enumerate(parts, start=1):
+                if (number, len(parts), hash_fact_text(part)) in held:
+                    continue
+                memory_id = self._memory.save(
+                    part,
+                    tags=tags,
+                    p_magnitude=p_magnitude,
+                    metadata={"part": number, "parts": len(parts)} if split else None,
+                    dedupe=not split,
+                )
+                self._storage.link_signature(
+                    memory_id, source_event_id=event_id, user=self._user
+                )
 
-        return self._storage.signatures_for_event(event_id, user=self._user)
+        return self.signatures_for(event_id)
 
     def _extract_in_cloud(
         self,
@@ -388,7 +436,9 @@ class EventLog:
         name-field-and-type rule, an identity. The first name is the fact's
         main subject, the one the signature points at. A name with no type is
         a person. Every ``about`` is checked before anything is written, and
-        a bad one raises ``ValueError`` naming the fact's position.
+        a bad one raises ``ValueError`` naming the fact's position. A fact
+        text over 500 characters raises ``TextTooLong`` before anything is
+        written.
 
         Re-ingesting the same payload reuses the event and re-records nothing:
         the event dedupes on its hash, the mention on its own key.
@@ -404,6 +454,8 @@ class EventLog:
         in different facts, it keeps the first.
         """
         facts = list(facts)  # read more than once, so a generator must not run out
+        for fact in facts:
+            require_text_fits(str(fact.get("text") or ""))  # before any write, local or cloud
         names = [
             _named_things(fact.get("about"), position=position)
             for position, fact in enumerate(facts)
@@ -979,6 +1031,7 @@ class EventLog:
                 "the server has no route that lists who is in a field."
             )
         from pdm_memory.core.field_scoped_retrieval import FieldScopedRetrievalEngine
+        from pdm_memory.core.record_ids import asked_ids
         from pdm_memory.core.retrieval import RetrievalEngine
         from pdm_memory.storage.events import utc_now
 
@@ -995,7 +1048,9 @@ class EventLog:
 
         page_size = max(500, candidate_limit)
 
-        def load(tag_any: list[str] | None) -> list[SignatureRecord]:
+        def load(
+            tag_any: list[str] | None, fact_any: list[str] | None = None
+        ) -> list[SignatureRecord]:
             kept: list[SignatureRecord] = []
             cursor_id: str | None = None
             while len(kept) < candidate_limit:
@@ -1006,6 +1061,7 @@ class EventLog:
                     limit=page_size,
                     min_pressure=min_pressure,
                     tag_any=tag_any,
+                    fact_any=fact_any,
                     cursor_id=cursor_id,
                 )
                 kept.extend(
@@ -1023,7 +1079,15 @@ class EventLog:
             return kept[:candidate_limit]
 
         cue_words = RetrievalEngine._cue_words(query) if query else []
-        records = load(cue_words or None)
+        ids = sorted(asked_ids(query))
+        # The asked record's facts, then tag matches, then facts that only say
+        # the word: none of them is crowded out by the ones before.
+        found = [load(None, ids), load(ids)] if ids else []
+        found.append(load(cue_words or None))
+        if cue_words:
+            found.append(load(None, cue_words))
+        records = list({record.id: record for part in found for record in part}.values())
+        records = records[:candidate_limit]
         if cue_words and len(records) < min(candidate_limit, 500):
             # Every match stays; other facts only fill the places left over.
             by_id = {record.id: record for record in records}

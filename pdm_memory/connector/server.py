@@ -65,6 +65,10 @@ def _hit(h: Any) -> dict:
         "quality": round(float(h.quality), 3),
         "retrieval_count": int(h.retrieval_count or 0),
         "last_reinforced": h.last_reinforced.isoformat() if h.last_reinforced else None,
+        "validation_status": h.validation_status,
+        "support_in_doubt": h.support_in_doubt,
+        "action_status": h.action_status,
+        "context": h.context,
     }
 
 
@@ -78,7 +82,9 @@ def build_server(memory: Memory | None = None, name: str = "PDM Memory"):
     @server.tool(name="pdm_recall", description=(
         "Recall the memories in the owner's PDM that resonate with a query. Call this before answering "
         "anything about the owner's work, projects, people or decisions. Returns the strongest memories "
-        "with their drawer, pressure and tags."))
+        "with their drawer, pressure and tags. Each memory has validation_status, support_in_doubt, "
+        "action_status and context. A null support_in_doubt or context means it was not worked out, "
+        "not that all is well. Treat a memory as settled only when action_status is VALIDATED."))
     def pdm_recall(query: str, k: int = 8, drawer: str | None = None, min_pressure: float = 0.0) -> list[dict]:
         # A lookup is not a use: recall here writes nothing back to the memories it returns.
         hits = mem.recall(
@@ -92,12 +98,12 @@ def build_server(memory: Memory | None = None, name: str = "PDM Memory"):
 
     @server.tool(name="pdm_save", description=(
         "Save one durable memory to the owner's PDM: a decision, a mechanism, a standing instruction, "
-        "a fact about the owner's work. Text up to 500 characters. Give a drawer (the subject area), "
-        "at least three tags, and a pressure from 50 to 100 for how much it matters."))
+        "a fact about the owner's work. Text up to 500 characters; longer text is refused, so save it as "
+        "separate notes. Give a drawer (the subject area), at least three tags, and a pressure from 50 to 100 for how much it matters."))
     def pdm_save(text: str, drawer: str = "general", tags: list[str] | None = None,
                  p_magnitude: float = 60.0, t_persistence: float = 30.0) -> dict:
         try:
-            memory_id = mem.save(text[:500], source=source, tags=list(tags or []),
+            memory_id = mem.save(text, source=source, tags=list(tags or []),
                                  p_magnitude=float(p_magnitude), t_persistence=float(t_persistence),
                                  drawer=drawer or "general")
         except ValueError as problem:

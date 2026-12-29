@@ -214,7 +214,7 @@ mem = Memory(store="./private.db", user="alice", store_raw=False)
 
 Opt-in passes every write must clear. A filter has a `name` and a
 `check(text)` that returns a `FilterVerdict`; it sees the text exactly as it
-will be stored (stripped, cut to 500 characters).
+will be stored (stripped; text over 500 characters is refused, never cut).
 
 ```python
 from pdm_memory import FilterRefused, FilterVerdict, Memory
@@ -659,6 +659,12 @@ from pdm_memory.integrations import wrap_anthropic
 client = wrap_anthropic(api_key="sk-ant-...", memory=mem)
 reply = client.chat("What units should I use?")
 ```
+
+The default model is `claude-haiku-5-5`; pass `model=` for another. `mem.ingest(..., llm_client=client, llm_model=...)` does the same for imports.
+
+A reply or message over 500 characters is saved whole, as several memories
+numbered `part` of `parts` in their metadata. If a save fails, `chat()` still returns the reply
+and `client.save_errors` lists what failed for that call.
 
 ### Manual Control
 

@@ -33,7 +33,7 @@ from pdm_memory.storage.errors import (
     CloudNotFoundError,
     CloudStorageError,
 )
-from pdm_memory.storage.schema import carried_of
+from pdm_memory.storage.schema import carried_of, tag_words
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +164,8 @@ class CloudDriver(BaseStorage):
 
     #: The server writes support links at ingest (``rests_on``); Memory passes them here.
     support_at_ingest = True
+    # Tags, weight and text are matched here, not by the server.
+    filters_locally = True
 
     def save(self, sig: SignatureRecord, *, rests_on: builtins.list[str] | None = None) -> str:
         """POST /api/v1/pdm/ingest — create a new signature in the cloud."""
@@ -531,20 +533,22 @@ class CloudDriver(BaseStorage):
         include_deleted: bool = False,
         tag_any: builtins.list[str] | tuple[str, ...] | None = None,
         min_carried: float = 0.0,
+        fact_any: builtins.list[str] | tuple[str, ...] | None = None,
     ) -> builtins.list[SignatureRecord]:
         """
         GET /api/v1/pdm/signatures — keyset list, mirrors Postgres/SQLite.
 
         Storage scan endpoint (no retrieve side effects). Pages transparently
         when ``limit`` exceeds ``_API_PAGE_MAX`` (server max page size).
-        Optional ``tag_any`` and ``min_carried`` are filtered client-side.
+        Optional ``tag_any``, ``min_carried`` and ``fact_any`` are filtered client-side.
         """
         if limit <= 0:
             return []
 
         tags = {t.strip().lower() for t in (tag_any or ()) if t and str(t).strip()}
         # Over-fetch when tag-filtering so callers can still fill ``limit`` matches.
-        filtered = bool(tags) or min_carried > 0
+        words = tag_words(fact_any)
+        filtered = bool(tags) or bool(words) or min_carried > 0
         need = limit if not filtered else min(max(limit * 5, limit), 2_000)
 
         records: builtins.list[SignatureRecord] = []
@@ -590,6 +594,12 @@ class CloudDriver(BaseStorage):
                     rec
                     for rec in page_records
                     if {tag.lower() for tag in (rec.intent_tags or []) if tag} & tags
+                ]
+            if words:
+                page_records = [
+                    rec
+                    for rec in page_records
+                    if any(word in (rec.compressed_fact or "").lower() for word in words)
                 ]
             if min_carried > 0:
                 page_records = [rec for rec in page_records if carried_of(rec) >= min_carried]
@@ -1839,6 +1849,9 @@ class CloudDriver(BaseStorage):
             or (meta.get("_idempotency_key") if isinstance(meta, dict) else None),
             "validation_status": str(data.get("validation_status") or "UNVALIDATED"),
         }
+        doubt = data.get("support_in_doubt")
+        if isinstance(doubt, bool):
+            kwargs["support_in_doubt"] = doubt
         claim = sdk_bag.get("claim") if isinstance(sdk_bag.get("claim"), dict) else {}
         direction = data.get("direction") or claim.get("direction") or ""
         if direction:

@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 from pdm_memory.storage.event_hash import normalize_instant
 from pdm_memory.storage.events import utc_now
-from pdm_memory.storage.schema import cursor_place, mapping_to_record, tag_words
+from pdm_memory.storage.schema import cursor_place, like_patterns, mapping_to_record, tag_words
 from pdm_memory.storage.fields import (
     DISCOUNTED_STATES,
     LIVE_STATES,
@@ -385,12 +385,13 @@ class FieldStore:
         min_pressure: float = 0.0,
         tag_any: Sequence[str] | None = None,
         cursor_id: str | None = None,
+        fact_any: Sequence[str] | None = None,
     ) -> list[SignatureRecord]:
         """
         One page of facts filed in *field_id* at *at*, or filed nowhere.
 
         Same filters and order as ``list`` (not deleted, ``min_pressure``,
-        ``tag_any``, newest-strongest first, keyset by ``(p_magnitude, id)``),
+        ``tag_any``, ``fact_any``, newest-strongest first, keyset by ``(p_magnitude, id)``),
         with the field applied in the query. A caller that loads a page and
         filters afterwards loses the field's facts when other fields hold the
         strongest ones.
@@ -412,6 +413,13 @@ class FieldStore:
                 f"AND word IN ({', '.join('?' * len(tags))}))"
             )
             params.extend([user, *tags])
+        patterns = like_patterns(fact_any)
+        if patterns:
+            either = " OR ".join(
+                ["LOWER(s.compressed_fact) LIKE LOWER(?) ESCAPE '\\'"] * len(patterns)
+            )
+            where.append(f"({either})")
+            params.extend(patterns)
         if cursor_id:
             pressure, last_id = cursor_place(cursor_id, lambda memory_id: self._run(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND {user} = ?",

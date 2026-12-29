@@ -54,8 +54,8 @@ NEXT_VERSION = THIS_VERSION + 1
 # SHA-256 of the schema of a new store, by STORE_SCHEMA_VERSION.
 SCHEMA_FINGERPRINTS = {
     1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb",
-    2: "0c68193df22a49da34ef6ead4df0620f2a75da0d726b72bf5dffb97dbfafd925",
-    3: "ca9cc54e21f9b9a85ca205b0b555a4133054d84bd4f95684554ef3e996a9acda",
+    2: "d1d7f7ac6757f8e3fa4e404eb131550b312f4be9ee744bd6b1e1eea678d3cee9",
+    3: "ad5d7cafdaa4de2f29040718bc01876bb2421d831385b59f1b7eca376cefdd86",
 }
 
 
@@ -1072,3 +1072,16 @@ def test_the_new_name_of_a_store_is_flushed(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", note)
     create_store(tmp_path / "s", KEY)
     assert tmp_path.stat().st_ino in flushed
+
+
+def test_find_save_does_not_match_a_note_that_only_starts_the_same(store):
+    home = personal(store)
+    with store.use(home) as memory:
+        saved = memory.save("s" * 500, tags=TAGS)
+    assert store.find_save(home, idempotency_key="none", text=" " + "s" * 500) == saved
+    assert (
+        store.find_save(
+            home, idempotency_key="none", text="s" * 500 + " DO NOT RELEASE"
+        )
+        is None
+    )
