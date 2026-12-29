@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: callers saving with one `idempotency_key` at the same moment got a raw
+  `UniqueViolation` or `IntegrityError`. `save` now gives every caller the
+  existing id, as a later repeat did; `save_many` counts the row as skipped
+  and keeps the rest of the batch. Only that index's violation is handled; in
+  Postgres the caller's own transaction stays usable. A key of a deleted memory
+  can be used again.
 - Fix: callers saving the same fact at the same moment left several rows. With
   `dedupe` on, `save` and `save_many` now check and insert in one step (a write
   lock in SQLite, an advisory lock per user and fact in Postgres), so one row

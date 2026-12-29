@@ -32,6 +32,7 @@ from pdm_memory.storage.base import (
     StoreSnapshot,
     UpdateBatchResult,
 )
+from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_POSTGRES,
@@ -85,6 +86,16 @@ INSERT INTO pdm_drawers (domain, "user", description)
 VALUES (%s, %s, %s)
 ON CONFLICT (domain, "user") DO NOTHING
 """
+
+
+_KEY_INDEX = "idx_pdm_user_idempotency"
+_KEY_TAKEN = object()  # marks a row of a batch that a taken idempotency key kept out
+
+
+def _key_taken(exc: Exception) -> bool:
+    """Whether *exc* is the unique index on user and idempotency key."""
+    diag = getattr(exc, "diag", None)
+    return getattr(diag, "constraint_name", None) == _KEY_INDEX
 
 
 class PostgresDriver(SyncStateMixin, BaseStorage):
@@ -299,7 +310,18 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
 
     def save(self, sig: SignatureRecord) -> str:
         with self._saving() as conn:
-            cur = conn.execute(_INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw))
+            try:
+                # A savepoint, so a taken key leaves the caller's transaction usable.
+                with self._savepoint(conn):
+                    cur = conn.execute(
+                        _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
+                    )
+            except self._psycopg.errors.UniqueViolation as exc:
+                if _key_taken(exc):
+                    raise IdempotencyKeyTaken(
+                        f"unique idempotency key already used: {sig.idempotency_key}"
+                    ) from exc
+                raise
             row = cur.fetchone() if hasattr(cur, "fetchone") else None
             if not row and hasattr(cur, "rowcount") and cur.rowcount == 0:
                 raise ValueError(f"Signature record with id '{sig.id}' already exists")
@@ -338,27 +360,39 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
                     for _, sig in chunk
                 ]
 
-                cur = conn.cursor()
-                cur.executemany(_INSERT_SIGNATURE_SQL, params, returning=True)
-
-                rows: list[Any] = []
-                while True:
-                    row = cur.fetchone()
-                    rows.append(row)
-                    if not cur.nextset():
-                        break
+                try:
+                    with self._savepoint(conn):  # a taken key undoes only this chunk
+                        cur = conn.cursor()
+                        cur.executemany(_INSERT_SIGNATURE_SQL, params, returning=True)
+                        rows: list[Any] = []
+                        while True:
+                            row = cur.fetchone()
+                            rows.append(row)
+                            if not cur.nextset():
+                                break
+                except self._psycopg.errors.UniqueViolation as exc:
+                    if not _key_taken(exc):
+                        raise
+                    rows = [self._insert_alone(conn, one) for one in params]
+                    for (index, _), row in zip(chunk, rows):
+                        if row is _KEY_TAKEN:
+                            results[index] = SaveBatchResult(
+                                index=index, id=None, error=IDEMPOTENCY_KEY_TAKEN
+                            )
 
                 write_tags(
                     conn,
                     [
                         (sig.user, sig.id, sig.intent_tags)
                         for (_, sig), row in zip(chunk, rows)
-                        if row is not None
+                        if row is not None and row is not _KEY_TAKEN
                     ],
                     dialect="postgres",
                 )
                 drawer_rows: list[tuple[str, str, str]] = []
                 for (index, sig), row in zip(chunk, rows):
+                    if row is _KEY_TAKEN:
+                        continue
                     if row is not None:
                         drawer_key = (sig.drawer_domain, sig.user)
                         if drawer_key not in seen_drawers:
@@ -374,6 +408,34 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
                     conn.cursor().executemany(_INSERT_DRAWER_SQL, drawer_rows)
 
         return results
+
+    @contextmanager
+    def _savepoint(self, conn: Any) -> Generator[None]:
+        """
+        Undo only this block when it fails, and leave the transaction around it usable.
+
+        Not ``conn.transaction()``: outside a transaction that one commits at its
+        end, which would save a half-finished write.
+        """
+        name = f"pdm_{uuid.uuid4().hex}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            with suppress(Exception):  # a lost connection has nothing to undo
+                conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            raise
+        conn.execute(f"RELEASE SAVEPOINT {name}")
+
+    def _insert_alone(self, conn: Any, params: Any) -> Any:
+        """Insert one row of a batch in its own savepoint; ``_KEY_TAKEN`` if its key is used."""
+        try:
+            with self._savepoint(conn):
+                return conn.execute(_INSERT_SIGNATURE_SQL, params).fetchone()
+        except self._psycopg.errors.UniqueViolation as exc:
+            if not _key_taken(exc):
+                raise
+            return _KEY_TAKEN
 
     def get(self, memory_id: str, user: str = "default") -> SignatureRecord | None:
         row = self._conn().execute(

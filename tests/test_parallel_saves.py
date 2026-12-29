@@ -108,3 +108,78 @@ def test_postgres_different_facts_do_not_wait_on_each_other():
     finally:
         holder.close()
         other.close()
+
+
+def test_parallel_saves_with_one_key_all_get_the_existing_id(mem):
+    ids = _together(
+        lambda i: mem.save(f"Order {i} was packed", tags=TAGS, idempotency_key="order-77")
+    )
+    assert all(isinstance(x, str) for x in ids), ids
+    assert len(set(ids)) == 1
+    assert _rows(mem) == 1
+
+
+def test_parallel_save_many_with_one_key_leaves_one_row(mem):
+    results = _together(
+        lambda i: mem.save_many(
+            [
+                {"text": f"Order {i} was packed", "tags": TAGS, "idempotency_key": "order-77"},
+                {"text": f"Order {i} is on the shelf", "tags": TAGS},
+            ]
+        )
+    )
+    assert all(isinstance(x, dict) for x in results), results
+    assert sum(x["errors"] for x in results) == 0
+    assert _rows(mem) == 1 + CALLERS
+
+
+def test_a_key_stored_between_check_and_insert_returns_the_stored_id(mem, monkeypatch):
+    first = mem.save("Order 1 was packed", tags=TAGS, idempotency_key="k1")
+    real = mem._storage.find_by_idempotency_key
+    calls = []
+
+    def once_blind(*args, **kwargs):
+        calls.append(1)
+        return None if len(calls) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(mem._storage, "find_by_idempotency_key", once_blind)
+    assert mem.save("Order 2 was packed", tags=TAGS, idempotency_key="k1") == first
+    assert _rows(mem) == 1
+
+
+def test_the_callers_transaction_stays_usable_after_a_repeated_key(mem, monkeypatch):
+    first = mem.save("Order 1 was packed", tags=TAGS, idempotency_key="k1")
+    real = mem._storage.find_by_idempotency_key
+    calls = []
+
+    def once_blind(*args, **kwargs):
+        calls.append(1)
+        return None if len(calls) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(mem._storage, "find_by_idempotency_key", once_blind)
+    with mem._storage.transaction():
+        assert mem.save("Order 2 was packed", tags=TAGS, idempotency_key="k1") == first
+        other = mem.save("Order 3 was packed", tags=TAGS)
+    assert other != first
+    assert _rows(mem) == 2
+
+
+def test_a_key_of_a_deleted_memory_can_be_used_again(mem):
+    first = mem.save("Order 1 was packed", tags=TAGS, idempotency_key="k1")
+    mem.delete(first)
+    second = mem.save("Order 2 was packed", tags=TAGS, idempotency_key="k1")
+    assert second != first
+
+
+def test_other_integrity_errors_still_surface(mem):
+    from pdm_memory.storage.errors import IdempotencyKeyTaken
+
+    sig = mem._build_signature_record(
+        "Order 1 was packed", source="manual", tags=TAGS, p_magnitude=50, t_persistence=30,
+        drawer="general", regime="neutral", phase_privilege=1.0, deadline=None, event_at=None,
+        metadata=None, shape=None, idempotency_key=None,
+    )
+    mem._storage.save(sig)
+    with pytest.raises(Exception) as caught:
+        mem._storage.save(sig)  # the same id again
+    assert not isinstance(caught.value, IdempotencyKeyTaken)

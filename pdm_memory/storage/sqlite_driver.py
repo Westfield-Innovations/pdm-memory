@@ -58,6 +58,7 @@ from pdm_memory.storage.schema import (
     text_hits_sql,
     write_tags,
 )
+from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.sync_state import SyncStateMixin
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,12 @@ _INSERT_DRAWER_SQL = """
 INSERT OR IGNORE INTO pdm_drawers (domain, user, description)
 VALUES (?, ?, ?)
 """
+
+
+def _key_taken(exc: sqlite3.IntegrityError) -> bool:
+    """Whether *exc* is the unique index on user and idempotency key."""
+    message = str(exc)
+    return "UNIQUE" in message and "pdm_signatures.idempotency_key" in message
 
 
 def _now_iso() -> str:
@@ -284,9 +291,16 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
     def save(self, sig: SignatureRecord) -> str:
         """Insert a new signature. Returns sig.id."""
         with self._saving() as conn:
-            conn.execute(
-                _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
-            )
+            try:
+                conn.execute(
+                    _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
+                )
+            except sqlite3.IntegrityError as exc:
+                if _key_taken(exc):
+                    raise IdempotencyKeyTaken(
+                        f"unique idempotency key already used: {sig.idempotency_key}"
+                    ) from exc
+                raise
             write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
             # Upsert drawer record
             conn.execute(
@@ -342,7 +356,16 @@ class SQLiteDriver(SyncStateMixin, BaseStorage):
                 inserted: list[tuple[int, SignatureRecord]] = []
                 for idx, sig in chunk:
                     row = signature_insert_row(sig, store_raw=self.store_raw)
-                    if conn.execute(_BULK_INSERT_SIGNATURE_SQL, row).rowcount == 1:
+                    try:
+                        stored = conn.execute(_BULK_INSERT_SIGNATURE_SQL, row).rowcount == 1
+                    except sqlite3.IntegrityError as exc:
+                        if not _key_taken(exc):
+                            raise
+                        results[idx] = SaveBatchResult(
+                            index=idx, id=None, error=IDEMPOTENCY_KEY_TAKEN
+                        )
+                        continue
+                    if stored:
                         inserted.append((idx, sig))
                     else:
                         results[idx] = SaveBatchResult(

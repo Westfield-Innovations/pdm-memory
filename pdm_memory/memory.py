@@ -113,6 +113,7 @@ from pdm_memory.models import (
     Trajectory,
 )
 from pdm_memory.storage.base import BaseStorage, best_by_text
+from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.schema import tag_words
 from pdm_memory.types import (
     HookEvent,
@@ -428,6 +429,26 @@ class Memory:
             sig.outcome_source = (claim.outcome_source or "").strip()
             sig.watch_window = claim.watch_window_days
         sig = self._run_pre_save_hooks(sig)
+        try:
+            return self._save_built(sig, fact_hash, dedupe, dedupe_reinforce, rests_on)
+        except IdempotencyKeyTaken:
+            # A caller saving the same key at the same moment won; give its id.
+            existing = self._storage.find_by_idempotency_key(
+                str(idempotency_key).strip(), user=self._user
+            )
+            if existing is None:
+                raise
+            logger.debug("[PDM] save() idempotency → %s", existing.id[:8])
+            return existing.id
+
+    def _save_built(
+        self,
+        sig: SignatureRecord,
+        fact_hash: str,
+        dedupe: bool,
+        dedupe_reinforce: bool,
+        rests_on: Sequence[str] | None,
+    ) -> str:
         if dedupe:
             # Check and insert as one step, so callers saving the same fact at once
             # leave one row. Everything that may call a model is already done.
@@ -443,7 +464,7 @@ class Memory:
         else:
             memory_id = self._store_new(sig, rests_on)
         self._run_post_save_hooks(sig, memory_id)
-        logger.debug("[PDM] save() → %s (P=%.1f)", memory_id, p_magnitude)
+        logger.debug("[PDM] save() → %s (P=%.1f)", memory_id, sig.p_magnitude)
         return memory_id
 
     def _store_new(self, sig: SignatureRecord, rests_on: Sequence[str] | None) -> str:
@@ -617,7 +638,9 @@ class Memory:
                             len(save_results),
                         )
                     for sig, result in zip(sigs_to_save, save_results):
-                        if result.error is None:
+                        if result.error == IDEMPOTENCY_KEY_TAKEN:
+                            skipped += 1
+                        elif result.error is None:
                             saved += 1
                             self._run_post_save_hooks(sig, result.id or sig.id)
                         else:
