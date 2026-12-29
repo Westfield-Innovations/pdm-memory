@@ -194,3 +194,32 @@ def test_outer_spaces_do_not_count_toward_a_merged_note(client: TestClient, cons
     merged = client.post(url, json={**body, "reconciled_text": "  " + "m" * 500 + "\n"})
     assert merged.status_code == 200
     assert merged.json()["reconciled_text"] == "m" * 500
+
+
+def test_without_the_ai_nothing_is_merged_until_confirmed(
+    client: TestClient, console_db: Path, monkeypatch
+) -> None:
+    import httpx
+
+    def refused(*args, **kwargs):
+        raise httpx.ConnectError("Ollama is not running")
+
+    monkeypatch.setattr(httpx, "post", refused)
+    first, second = _save_pair(console_db, "Valve nine is open.", "Valve nine is closed.")
+    body = {"signature_a_id": first, "signature_b_id": second}
+    url = "/api/v1/torsion/resolve"
+
+    draft = client.post(url, json=body)
+    assert draft.status_code == 200
+    assert draft.json()["ok"] is False
+    assert draft.json()["needs_confirmation"] is True
+    assert "new_memory_id" not in draft.json()
+    with Memory(store=str(console_db), user="default") as mem:
+        assert mem._storage.get(first, user="default") is not None
+        assert mem._storage.get(second, user="default") is not None
+
+    merged = client.post(url, json={**body, "reconciled_text": "Valve nine is closed."})
+    assert merged.json()["ok"] is True
+    with Memory(store=str(console_db), user="default") as mem:
+        assert mem._storage.get(first, user="default") is None
+        assert mem._storage.get(second, user="default") is None

@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,8 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from pdm_memory import Memory
+from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.tools.explorer_actions import live_p_effective, record_to_node
 from pdm_memory.tools.server import STATIC_DIR, create_app
 
 
@@ -141,3 +144,39 @@ def test_a_permanent_delete_leaves_no_text_in_the_file(explorer_db: Path, client
         rows = mem._storage.list(user="default", include_deleted=True)
     assert node["id"] not in {r.id for r in rows} and len(rows) == 2
     assert client.delete(f"/api/v1/memories/{node['id']}").status_code == 404
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("extra_days", [0, 10, 30, 200])
+def test_projected_pressure_is_the_servers(extra_days: int) -> None:
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    records = [
+        SignatureRecord(
+            compressed_fact="Pump one is on.",
+            p_magnitude=80,
+            t_persistence=t_persistence,
+            created_at=now - age,
+            metadata=metadata,
+            validation_prediction_correct=3,
+            validation_prediction_total=4,
+        )
+        for age in (timedelta(seconds=30), timedelta(days=5))
+        for t_persistence in (0, 30)
+        for metadata in ({}, {"memory_shape": "structural"})
+    ]
+    nodes = [record_to_node(rec, now) for rec in records]
+    assert [n["half_life"] is None for n in nodes] == [False, True] * 4
+
+    page = STATIC_DIR.joinpath("index.html").read_text(encoding="utf-8")
+    begin = page.index("function computeProjectedPEff")
+    formula = page[begin : page.index("function displayPEffective", begin)]
+    run = subprocess.run(
+        ["node", "-"],
+        input=f"{formula}\nconsole.log(JSON.stringify({json.dumps(nodes)}"
+        f".map((d) => computeProjectedPEff(d, {extra_days}))));",
+        capture_output=True, encoding="utf-8", timeout=60, check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == pytest.approx(
+        [live_p_effective(rec, now, extra_days=extra_days) for rec in records], abs=0.01
+    )

@@ -84,10 +84,9 @@ def record_to_node(
         "retrieval_count": rec.retrieval_count,
         "t_persistence": float(rec.t_persistence),
         "half_life": None if not math.isfinite(half_life) else float(half_life),
-        "days_since_touch": round(
-            _days_since(disuse_clock(rec), now), 2
-        ),
-        "days_since_created": round(_days_since(rec.created_at, now), 2),
+        # Seconds count: the page adds days to these and compares them with t_persistence.
+        "days_since_touch": round(_days_since(disuse_clock(rec), now), 6),
+        "days_since_created": round(_days_since(rec.created_at, now), 6),
         "v_correct": int(rec.validation_prediction_correct),
         "v_total": int(rec.validation_prediction_total),
     }

@@ -323,7 +323,13 @@ def create_app(
 
     @app.post("/api/v1/torsion/resolve")
     def resolve_torsion(body: ResolveTorsionBody) -> dict[str, Any]:
-        """Reconcile a torsion pair — optional AI draft, persistent merge in store."""
+        """
+        Reconcile a torsion pair — optional AI draft, persistent merge in store.
+
+        When the AI was asked for and gave nothing, no note is touched: the
+        answer is ``needs_confirmation`` with a draft, to be sent back as
+        ``reconciled_text``.
+        """
         with Memory(store=app.state.store, user=app.state.user) as mem:
             rec_a = mem._storage.get(body.signature_a_id, user=app.state.user)
             rec_b = mem._storage.get(body.signature_b_id, user=app.state.user)
@@ -354,6 +360,13 @@ def create_app(
                     conflict_kind=conflict_kind,
                     use_ai=body.use_ai,
                 )
+                if body.use_ai and method == "heuristic":
+                    return {
+                        "ok": False,
+                        "needs_confirmation": True,
+                        "method": method,
+                        "reconciled_text": reconciled,
+                    }
 
             try:
                 new_id = mem.reconcile_torsion(
