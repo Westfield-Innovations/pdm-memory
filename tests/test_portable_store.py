@@ -55,6 +55,7 @@ NEXT_VERSION = THIS_VERSION + 1
 SCHEMA_FINGERPRINTS = {
     1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb",
     2: "0c68193df22a49da34ef6ead4df0620f2a75da0d726b72bf5dffb97dbfafd925",
+    3: "ca9cc54e21f9b9a85ca205b0b555a4133054d84bd4f95684554ef3e996a9acda",
 }
 
 
@@ -634,6 +635,8 @@ def test_a_version_1_store_is_copied_and_gets_types_in_its_identity_index(store_
         "CREATE UNIQUE INDEX idx_pdm_entities_origin"
         " ON pdm_entities (user, canonical_norm, origin_field_id)"
     )
+    connection.execute("ALTER TABLE pdm_signatures DROP COLUMN updated_at")
+    connection.execute("DROP TABLE pdm_sync_state")
     connection.execute(
         "UPDATE pdm_store_meta SET value = '1' WHERE name = 'schema_version'"
     )
@@ -647,7 +650,7 @@ def test_a_version_1_store_is_copied_and_gets_types_in_its_identity_index(store_
             user="home", surface_form="Acme", entity_type="organization"
         )
     assert kept == person != organization
-    assert schema_version(store_folder) == 2
+    assert schema_version(store_folder) == THIS_VERSION
     assert (store_folder / "memory.before-1.pdmstore").exists()
 
 

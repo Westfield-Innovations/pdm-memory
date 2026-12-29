@@ -90,6 +90,11 @@ class SignatureRecord:
     event_time: datetime | None = None
     report_time: datetime | None = None
 
+    # When the content was last edited or deleted; None = never, as far as the store knows.
+    updated_at: datetime | None = None
+    # A cloud row only: the id this memory has in the store it was pushed from.
+    origin_id: str = ""
+
     def __post_init__(self) -> None:
         if self.created_at is None:
             self.created_at = datetime.now(tz=timezone.utc)

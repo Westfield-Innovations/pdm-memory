@@ -20,6 +20,7 @@ from __future__ import annotations
 import builtins
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -280,12 +281,17 @@ class CloudDriver(BaseStorage):
         Same contract as SQLite/Postgres: dict keyed by id; missing ids
         omitted. Bulk route errors (including 404) raise.
         """
-        if not ids:
-            return {}
-
-        unique_ids = list(dict.fromkeys(str(i) for i in ids if i))
         result: dict[str, SignatureRecord] = {}
+        for item in self._batch_get(ids):
+            rec = self._payload_to_record(item)
+            if not self._record_deleted(rec):
+                result[rec.id] = rec
+        return result
 
+    def _batch_get(self, ids: builtins.list[str]) -> builtins.list[dict[str, Any]]:
+        """The rows of *ids* as the API returns them."""
+        unique_ids = list(dict.fromkeys(str(i) for i in ids if i))
+        rows: list[dict[str, Any]] = []
         for start in range(0, len(unique_ids), _API_BATCH_MAX):
             chunk = unique_ids[start : start + _API_BATCH_MAX]
             resp = self._post(
@@ -304,15 +310,8 @@ class CloudDriver(BaseStorage):
                     "Batch-get response missing 'signatures' list",
                     path="/api/v1/pdm/signatures/batch-get",
                 )
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                rec = self._payload_to_record(item)
-                if self._record_deleted(rec):
-                    continue
-                result[rec.id] = rec
-
-        return result
+            rows.extend(item for item in items if isinstance(item, dict))
+        return rows
 
     def find_by_idempotency_key(
         self,
@@ -394,6 +393,9 @@ class CloudDriver(BaseStorage):
         body = _sanitise_patch_fields(fields)
         if not body:
             return
+        if self._needs_bag(fields):
+            row = self._get(f"/api/v1/pdm/signatures/{memory_id}").json()
+            body["metadata"] = self._patched_metadata(row, fields)
         self._patch(f"/api/v1/pdm/signatures/{memory_id}", body)
 
     def update_batch(
@@ -416,6 +418,12 @@ class CloudDriver(BaseStorage):
             for i, (memory_id, _) in enumerate(updates)
         ]
 
+        rows = {
+            str(row.get("id")): row
+            for row in self._batch_get(
+                [memory_id for memory_id, fields in updates if self._needs_bag(fields)]
+            )
+        }
         prepared: list[tuple[int, str, dict]] = []
         for index, (memory_id, fields) in enumerate(updates):
             try:
@@ -423,6 +431,10 @@ class CloudDriver(BaseStorage):
                 if not body:
                     # Nothing left after stripping derived-only updates.
                     continue
+                if self._needs_bag(fields):
+                    if memory_id not in rows:
+                        raise CloudNotFoundError(f"Memory '{memory_id}' not found")
+                    body["metadata"] = self._patched_metadata(rows[memory_id], fields)
                 prepared.append((index, memory_id, body))
             except Exception as exc:
                 results[index] = UpdateBatchResult(
@@ -472,6 +484,23 @@ class CloudDriver(BaseStorage):
                     )
 
         return results
+
+    @property
+    def sync_key(self) -> str:
+        return f"cloud:{self._base_url}|{self._auth.account()}"
+
+    def overwrite(self, memory_id: str, sig: SignatureRecord, user: str = "default") -> None:
+        # A metadata PATCH replaces the whole bag, and the bag alone carries the
+        # origin id and t_event_at back, so it is written again with the content.
+        super().overwrite(
+            memory_id,
+            replace(
+                sig,
+                urgency_rate=self._clamp_api_urgency(sig.urgency_rate),
+                metadata=self._metadata_with_bag(sig),
+            ),
+            user=user,
+        )
 
     def delete(self, memory_id: str, user: str = "default") -> None:
         """
@@ -1586,6 +1615,74 @@ class CloudDriver(BaseStorage):
             )
 
     @classmethod
+    def _metadata_with_bag(cls, sig: SignatureRecord) -> dict[str, Any]:
+        """The metadata of *sig*, with the SDK's own fields the API would not return."""
+        meta: dict[str, Any] = dict(sig.metadata or {})
+        if sig.idempotency_key:
+            meta["_idempotency_key"] = sig.idempotency_key
+        # Preserve SDK-only fields that the public response serializer may omit
+        sdk_bag: dict[str, Any] = {
+            "client_id": sig.origin_id or sig.id,
+            "domain": sig.domain,
+            "validation_prediction_total": sig.validation_prediction_total,
+            "validation_prediction_correct": sig.validation_prediction_correct,
+            "retrieval_count": sig.retrieval_count,
+            "last_retrieved": cls._iso(sig.last_retrieved),
+            "created_at": cls._iso(sig.created_at),
+            "effective_spike": sig.effective_spike,
+            "decay_rate_sdk": sig.decay_rate,
+            "t_event_at": cls._iso(sig.t_event_at),
+            "source_sdk": sig.source,
+            "updated_at": cls._iso(sig.updated_at),
+        }
+        if sig.direction:
+            # The response serializer omits the claim; keep it for the round trip.
+            sdk_bag["claim"] = {
+                "direction": sig.direction,
+                "due": cls._iso(sig.due),
+                "outcome_source": sig.outcome_source,
+                "watch_window": sig.watch_window,
+            }
+        shape = meta.get(MEMORY_SHAPE_KEY)
+        if isinstance(shape, str) and shape:
+            sdk_bag[MEMORY_SHAPE_KEY] = shape
+        meta["_pdm_sdk"] = sdk_bag
+        return meta
+
+    @staticmethod
+    def _needs_bag(fields: dict[str, Any]) -> bool:
+        """
+        Whether a PATCH of *fields* must write ``_pdm_sdk`` too.
+
+        The API replaces metadata whole, and returns the event date only there.
+        """
+        metadata = fields.get("metadata")
+        if metadata is None:
+            return "metadata" in fields or "t_event_at" in fields
+        return "_pdm_sdk" not in metadata
+
+    @classmethod
+    def _patched_metadata(cls, row: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
+        """The metadata of *row* after *fields*, with what the SDK keeps there still in it."""
+        old = cls._payload_to_record(row)
+        new = replace(
+            old,
+            metadata=dict(fields.get("metadata", old.metadata) or {}),
+            t_event_at=fields.get("t_event_at", old.t_event_at),
+            updated_at=datetime.now(tz=timezone.utc),
+        )
+        stored = row.get("metadata")
+        if isinstance(stored, str):
+            stored = json.loads(stored or "{}")
+        bag = (stored or {}).get("_pdm_sdk")
+        before = cls._metadata_with_bag(old)["_pdm_sdk"]
+        metadata = cls._metadata_with_bag(new)
+        # Only what this edit changes: the rest of the bag stays as it was written.
+        changed = {k: v for k, v in metadata["_pdm_sdk"].items() if v != before.get(k)}
+        metadata["_pdm_sdk"] = {**(bag if isinstance(bag, dict) else {}), **changed}
+        return metadata
+
+    @classmethod
     def _record_to_payload(cls, sig: SignatureRecord) -> dict:
         """
         Full signature dump for ingest / sync.
@@ -1600,35 +1697,7 @@ class CloudDriver(BaseStorage):
         """
         cls._validate_ingest_record(sig)
 
-        meta: dict[str, Any] = dict(sig.metadata or {})
-        if sig.idempotency_key:
-            meta["_idempotency_key"] = sig.idempotency_key
-        # Preserve SDK-only fields that the public response serializer may omit
-        sdk_bag: dict[str, Any] = {
-            "client_id": sig.id,
-            "domain": sig.domain,
-            "validation_prediction_total": sig.validation_prediction_total,
-            "validation_prediction_correct": sig.validation_prediction_correct,
-            "retrieval_count": sig.retrieval_count,
-            "last_retrieved": cls._iso(sig.last_retrieved),
-            "created_at": cls._iso(sig.created_at),
-            "effective_spike": sig.effective_spike,
-            "decay_rate_sdk": sig.decay_rate,
-            "t_event_at": cls._iso(sig.t_event_at),
-            "source_sdk": sig.source,
-        }
-        if sig.direction:
-            # The response serializer omits the claim; keep it for the round trip.
-            sdk_bag["claim"] = {
-                "direction": sig.direction,
-                "due": cls._iso(sig.due),
-                "outcome_source": sig.outcome_source,
-                "watch_window": sig.watch_window,
-            }
-        shape = meta.get(MEMORY_SHAPE_KEY)
-        if isinstance(shape, str) and shape:
-            sdk_bag[MEMORY_SHAPE_KEY] = shape
-        meta["_pdm_sdk"] = sdk_bag
+        meta = cls._metadata_with_bag(sig)
 
         payload = {
             "id": sig.id,
@@ -1786,6 +1855,12 @@ class CloudDriver(BaseStorage):
             )
         if record_id:
             kwargs["id"] = record_id
+        kwargs["origin_id"] = str(sdk_bag.get("client_id") or "")
+        kwargs["updated_at"] = _dt(
+            data.get("updated_at")
+            or (data.get("deleted_at") if kwargs["is_deleted"] else None)
+            or sdk_bag.get("updated_at")
+        )
         # Restore shape from SDK bag when top-level metadata was stripped.
         out_meta = kwargs["metadata"]
         if (

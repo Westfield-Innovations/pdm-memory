@@ -140,7 +140,7 @@ def test_a_budget_stop_says_so_and_resumes(mem, tagged, routes):
 
 def test_a_foreign_continuation_is_refused(mem):
     with pytest.raises(ValueError, match="continuation"):
-        mem.retrieve("pump", continuation="2026-11-10T00:00:00+00:00|X|abc")
+        mem.retrieve("pump", continuation="2026-11-10T00:00:00+00:00|Z|abc")
 
 
 def test_a_bare_signature_is_standalone_and_unvalidated_for_action(mem):

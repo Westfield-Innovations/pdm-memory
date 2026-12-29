@@ -1019,7 +1019,7 @@ class EventLog:
                 )
                 if len(page) < page_size:
                     break
-                cursor_id = page[-1].id
+                cursor_id = self._storage.cursor_after(page[-1])
             return kept[:candidate_limit]
 
         cue_words = RetrievalEngine._cue_words(query) if query else []

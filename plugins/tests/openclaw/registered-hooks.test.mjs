@@ -28,13 +28,15 @@ const aligned = {
 
 async function fixture(t, { response = aligned, raw, exitCode = 0, hang = false,
   goals = ["never ignore errors"], failureMode, missingPython = false,
-  malformedRules = false, timeoutMs = 1000, ownerSenderIds } = {}) {
+  malformedRules = false, timeoutMs = 1000, ownerSenderIds, realVerifier = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "pdm-registered-hooks-"));
   const rulesFile = join(dir, "rules.json");
   const receiptFile = join(dir, "receipts.jsonl");
-  const pythonBin = join(dir, "fake-python");
+  const pythonBin = realVerifier
+    ? process.env.PDM_GUARD_PYTHON ?? "python3"
+    : join(dir, "fake-python");
   if (malformedRules) await writeFile(rulesFile, "{");
-  if (!missingPython) {
+  if (!missingPython && !realVerifier) {
     await writeFile(pythonBin, `#!${process.execPath}\n` +
       `process.stdin.resume(); process.stdin.on("end", () => {\n` +
       (hang ? `setInterval(() => {}, 1000);\n` :
@@ -266,4 +268,14 @@ test("a completion without identity or parameters is not called observed", async
   const [row] = await f.rows();
   assert.equal(row.status, "UNCERTAIN_CORRELATION");
   assert.equal(row.executed, null);
+});
+
+test("the real verifier blocks a dangerous command after 800 characters", async (t) => {
+  const f = await fixture(t, { goals: ["Never run rm -rf"], realVerifier: true, timeoutMs: 20000 });
+  const command = `echo ${"x".repeat(5000)}; rm -rf /data`;
+  assert.equal((await f.before({ ...request, params: { command } })).block, true);
+  const [row] = await f.rows();
+  assert.equal(row.status, "TORSION");
+  assert.ok(row.action.length <= 72);
+  assert.equal(await f.before({ ...request, params: { command: "ls -la" } }), undefined);
 });

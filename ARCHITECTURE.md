@@ -62,7 +62,7 @@
 4. **`pdm_memory.storage.cloud_driver.CloudDriver`:** HTTP-драйвер до **AZUS Companion API** (`https://api.azus.ai` за замовчуванням). Покриває той самий `BaseStorage`-контракт, що SQLite/Postgres: single-row `ingest` / get / patch, soft-delete (`is_deleted`) і hard `DELETE`, keyset-list (`GET /pdm/signatures`), batch create/get/update (chunk 100), lookup за `idempotency_key` і content-hash (`by-hash`), `ping`. JWT з автоматичним refresh на 401. Batch-маршрути fail-fast (немає silent sequential fallback), непідтримувані PATCH-поля (напр. client-side `effective_spike`) відсікаються перед запитом.
 5. **`pdm_memory.core.retrieval.RetrievalEngine`:** Реалізація алгоритму **TAS (Threshold-Adjustment Search)**. Працює виключно в оперативній пам'яті з масивами об'єктів `SignatureRecord`, що робить його незалежним від конкретної бази даних.
 6. **`pdm_memory.core.math`:** Набір чистих математичних функцій (без залежностей від Django, SQLAlchemy чи Celery), які обчислюють згасання, коефіцієнт валідації, тиск та часову геометрію.
-7. **`pdm_memory.sync.MemorySync`:** Утиліта для двосторонньої синхронізації між локальною базою даних SQLite та хмарою AZUS Cloud з автоматичним вирішенням конфліктів на основі величини тиску.
+7. **`pdm_memory.sync.MemorySync`:** Утиліта для двосторонньої синхронізації між локальною базою даних SQLite та хмарою AZUS Cloud з автоматичним вирішенням конфліктів за часом зміни.
 8. **`pdm_memory.ingest`:** Модуль для пакетного завантаження даних із CSV чи списків словників з можливістю автоматичного стиснення фактів та генерації тегів за допомогою мовних моделей.
 9. **`pdm_memory.consequence.ConsequenceLedger`:** Журнал наслідків за AZUS Consequence and Learning Specification V1. Очікування записується до дії, спостереження приходять окремо, `evaluate` дає по кожному критерію MATCH / MISS / UNRESOLVED / CONFLICT, а навчання виходить лише пропозицією з квитанціями контролера власника. Це окремий SQLite-файл з append-only історією в hash-ланцюжку, як у `GuardedEffects`; у PDM-сховище він нічого не пише і не викликає `reinforce` / `penalize`. Горизонт може чекати на подію (`EventCondition`); пропозиції спостереження зважують уникнутий наслідок проти ціни, затримки й збурення на основі власника; `significance` показує пріоритет, стійкість, охоплення й дозвіл на переривання; власник може відкликати очікування або застосоване оновлення. `GuardedEffects`, `ConsequenceLedger` і goal-loop store працюють і в Postgres через спільний `pdm_memory/_ledger/db.py`: той самий SQL, один записувач на тип журналу (advisory lock), append-only тригери, durable commit. Третій бекенд — хмарний: `CloudLedgers` шле ті самі виклики журналів на host (`pdm_memory/cloud_ledgers`), який тримає SQL-журнал і серверний годинник, а `GuardedEffects`, `ConsequenceLedger` і `CloudJobStore` лишаються тонкими клієнтами.
 
@@ -119,6 +119,8 @@ PDM класифікує знання на різні домени, кожен �
 | `ephemeral` | 2 години | «user is busy» |
 | `behavioral` | 90 днів | «user writes code in Python» |
 | `structural` | $\infty$ (без згасання) | «user was born in Kyiv» |
+
+Форму задає лише `shape`, `metadata` або тег, що її називає (`ephemeral`, `temporary`, `behavioral`, `habit`, `structural`). Слова в тексті на неї не впливають.
 
 API: `mem.save(..., shape="ephemeral")`, live snapshot `mem.decay_at(memory_id)`, contrary evidence `mem.apply_contrary_evidence(target, evidence)`.
 
@@ -319,6 +321,8 @@ $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \te
 #### Режим 1: Прямий імпорт
 Використовує евристичні правила для автоматичного мапінгу колонок CSV або ключів словника (наприклад, перейменування `importance` -> `p_magnitude`, `labels` -> `intent_tags`). Якщо теги не вказано, вони автоматично генеруються шляхом вилучення іменників та значущих слів із тексту.
 
+Рядок, текст якого вже збережено, пропускається (`dedupe=False` це вимикає). `deadline`, `event_at`, `metadata`, `shape` та `idempotency_key` переносяться, про невідомі колонки є попередження. Рядок без переносу вважається шляхом до файлу; якщо файлу немає, виникає `FileNotFoundError`.
+
 #### Режим 2: Синтез сигнатур через LLM
 Якщо в метод передано екземпляр LLM-клієнта (`openai_client` або `anthropic_client`), то для кожного рядка викликається модель `gpt-4o-mini` або `claude-3-haiku`, яка виконує наступну роботу за спеціальним промптом:
 1.  Стискає сирий текст у факт довжиною до 500 символів без зайвого шуму.
@@ -332,9 +336,11 @@ $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \te
 Забезпечує консистентність даних між локальною SQLite базою користувача та AZUS Cloud.
 
 #### Вирішення конфліктів:
-При синхронізації однакових сигнатур (з однаковим UUID) виникає конфлікт версій. **Стратегія розв'язання конфліктів у PDM:**
-*   Перемагає запис, який має **вищий показник тиску ($p\_magnitude$)**. Це гарантує, що найважливіша або найсвіжіша версія факту буде збережена.
-*   Якщо тиск однаковий, перемагає запис, створений пізніше.
+Обидві сторони читаються повністю, посторінково, разом із позначками видалення. Хеш вмісту кожного запису порівнюється з хешем останньої синхронізації (`pdm_sync_state`): змінена лише одна сторона — її зміна (правка чи видалення) переходить на іншу. Якщо змінилися обидві:
+*   Перемагає **пізніша зміна** (`updated_at` або час видалення); відомий час перемагає невідомий.
+*   Якщо час не вирішує, перемагає видалення, далі вищий тиск ($p\_magnitude$).
+
+Використання, вердикти та сама лише зміна шухляди правками не вважаються.
 
 ---
 
@@ -364,6 +370,7 @@ $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \te
 | `retrieval_count` | INTEGER | Загальна кількість успішних вилучень спогаду |
 | `last_retrieved` | TEXT | Дата і час останнього використання (ISO 8601) |
 | `created_at` | TEXT | Дата і час створення спогаду (ISO 8601) |
+| `updated_at` | TEXT | Дата і час останньої правки вмісту (ISO 8601); `NULL`, якщо правок не було |
 | `validation_prediction_total` | INTEGER | Кількість спроб валідації спогаду |
 | `validation_prediction_correct` | INTEGER | Кількість успішних валідацій |
 | `decay_rate` | REAL | Добовий множник згасання (зазвичай 0.9) |
@@ -388,6 +395,7 @@ $$\text{temporal\_weight}_{\text{new}} = \text{temporal\_weight} \times (1 - \te
 
 *   `pdm_tags(user, word, pressure_id)`, PK `(user, word, pressure_id)`. Теги в нижньому регістрі, пишуться разом із рядком; запит іде по індексу, а не скануванням `intent_tags`.
 *   `pdm_links(user, pressure_id, neighbor_id, kind, status_at_write, v_at_write, written_at)`, PK `(pressure_id, neighbor_id, kind)`, індекси з обох боків. `kind`: `support` або `coaccess`.
+*   `pdm_sync_state` — для кожного запису: його пара на іншій стороні та хеш вмісту на момент останньої синхронізації.
 *   `pdm_coverage_gaps(user, source, gap_from, gap_to)` — проміжки, коли джерело не звітувало.
 
 ### 5.2. Таблиця `pdm_drawers`

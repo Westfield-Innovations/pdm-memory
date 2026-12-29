@@ -225,9 +225,11 @@ Keep the normal coding profile in `openclaw.json`. Do **not** set `tools.allow` 
 | Owner explicitly sets `failureMode: "allow"` and a check cannot be made | Proceed without protection, with an `UNPROTECTED_*` receipt when the outcome can be matched |
 | Agent attempts to add/remove a rule | Block (`BLOCKED_OWNER_RULE_CHANGE`) |
 
-Intent strings are built by `intent.ts`: tool name, then `path=` (basename) / `command=` first; `content≈` is a short preview only. The label is `path=`, not `file=` — the word `file` false-triggers rules like "never create a file named …".
+Intent strings are built by `intent.ts`: tool name, then the full `path=`, `command=`, `content≈` and every other parameter, with nothing clipped. The label is `path=`, not `file=` — the word `file` false-triggers rules like "never create a file named …".
 
-These summaries omit information and clip long input. A full-parameter digest used for receipt matching does not change what the alignment engine sees or establish resource authority.
+Receipts keep only a clipped summary of the call (file name, the start of the command or content); the check itself sees all of it. A full-parameter digest used for receipt matching does not change what the alignment engine sees or establish resource authority.
+
+Rules are compared by their words, in any script and of any length, and a few actions are known under several names (`delete` / `rm` / `dropdb` / «видаляти»). A rule that cannot be compared with a call — for example «Не чіпай прод» with an English command — returns `CONFLICT`, so it blocks **every** such call. Name the thing as the commands name it: «Не чіпай production». Matching words is not understanding: a rule can still miss an action it does not name, and a long file that mentions a forbidden word is blocked.
 
 ### Receipts
 

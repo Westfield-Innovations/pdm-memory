@@ -143,7 +143,7 @@ class TestCLIExplain:
 
 
 class TestCLIHeal:
-    def test_heal_reconciles_deadline_torsion(self, tmp_path):
+    def test_heal_reconciles_value_torsion(self, tmp_path):
         from datetime import datetime, timezone
 
         from pdm_memory import Memory
@@ -151,19 +151,19 @@ class TestCLIHeal:
         db = str(tmp_path / "heal_test.db")
         with Memory(store=db, user="default") as mem:
             mem.save(
-                "Project Alpha deadline is July 10",
-                tags=["project", "alpha", "deadline"],
+                "Project Alpha budget is 10 units",
+                tags=["project", "alpha", "budget"],
                 drawer="projects",
                 p_magnitude=70,
                 deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
                 dedupe=False,
             )
             mem.save(
-                "Project Alpha deadline is July 15",
-                tags=["project", "alpha", "deadline"],
+                "Project Alpha budget is 15 units",
+                tags=["project", "alpha", "budget"],
                 drawer="projects",
                 p_magnitude=72,
-                deadline=datetime(2026, 7, 15, tzinfo=timezone.utc),
+                deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
                 dedupe=False,
             )
             assert mem.count() == 2

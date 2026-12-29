@@ -95,7 +95,7 @@ class AlignmentReport:
 
 @dataclass(slots=True)
 class MemoryListPage:
-    """Keyset-paginated list of memories."""
+    """Keyset-paginated list of memories; ``next_cursor_id`` is opaque, not always an id."""
 
     items: list[Any]
     next_cursor_id: str | None = None

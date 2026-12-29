@@ -1,17 +1,17 @@
-// plugins/openclaw/pdm-guard.ts
+// pdm-guard.ts
 import { spawn } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import { dirname as dirname3, join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
-// plugins/openclaw/intent.ts
+// intent.ts
 var PATH_KEYS = ["path", "file", "filename", "file_path", "filepath", "target"];
 var COMMAND_KEYS = ["command", "cmd"];
 var CONTENT_KEYS = ["content", "text", "patch", "script", "input"];
 var CONTENT_PREVIEW_MAX = 120;
 var COMMAND_MAX = 800;
-var INTENT_MAX = 1e3;
+var SUMMARY_MAX = 1e3;
 function asNonEmptyString(value) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
@@ -33,7 +33,37 @@ function clip(value, maxLen) {
   if (value.length <= maxLen) return value;
   return `${value.slice(0, Math.max(0, maxLen - 1))}\u2026`;
 }
+function asText(value) {
+  if (typeof value === "string") return value.trim();
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
+}
+function labelFor(key) {
+  const known = (keys) => keys.includes(key);
+  if (known(PATH_KEYS)) return "path=";
+  if (known(COMMAND_KEYS)) return "command=";
+  if (known(CONTENT_KEYS)) return "content\u2248";
+  return `${key}=`;
+}
 function buildIntentText(toolName, params = {}) {
+  const parts = [asNonEmptyString(toolName) || "unknown_tool"];
+  const main = [...PATH_KEYS, ...COMMAND_KEYS, ...CONTENT_KEYS];
+  const keys = [
+    ...main.filter((key) => key in params),
+    ...Object.keys(params).filter((key) => !main.includes(key))
+  ];
+  for (const key of keys) {
+    const value = params[key];
+    if (value === void 0 || value === null) continue;
+    const text = asText(value);
+    if (text) parts.push(`${labelFor(key)}${text}`);
+  }
+  return parts.join(" ");
+}
+function summarizeIntent(toolName, params = {}) {
   const tool = asNonEmptyString(toolName) || "unknown_tool";
   const parts = [tool];
   const path = firstString(params, PATH_KEYS);
@@ -62,10 +92,10 @@ function buildIntentText(toolName, params = {}) {
       parts.push(...leftovers);
     }
   }
-  return clip(parts.join(" "), INTENT_MAX);
+  return clip(parts.join(" "), SUMMARY_MAX);
 }
 
-// plugins/openclaw/receipt.ts
+// receipt.ts
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -315,7 +345,7 @@ function logReceipt(receipt) {
   );
 }
 
-// plugins/openclaw/rules-store.ts
+// rules-store.ts
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
@@ -461,7 +491,7 @@ async function listGuardRules(filePath) {
   return readRulesFile(filePath);
 }
 
-// plugins/openclaw/pdm-guard.ts
+// pdm-guard.ts
 var DEFAULT_PYTHON_BIN = "python3";
 var GUARD_RULE_TOOL = "pdm_guard_rule";
 var PLUGIN_DIR = dirname3(fileURLToPath(import.meta.url));
@@ -807,7 +837,7 @@ var pdm_guard_default = definePluginEntry({
       const explanation = "Guard rules are owner-controlled. Use the authenticated /pdm-guard command.";
       logReceipt(buildBlockedReceipt({
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-        proposed_action: buildIntentText(event.toolName, event.params),
+        proposed_action: summarizeIntent(event.toolName, event.params),
         gate_status: "BLOCKED_OWNER_RULE_CHANGE",
         governing_rules: [],
         rules_source: rulesFilePath,
@@ -834,11 +864,12 @@ var pdm_guard_default = definePluginEntry({
         const timeoutMs = pluginCfg.timeoutMs ?? 8e3;
         const params = toolEvent.params ?? {};
         const intent = buildIntentText(toolEvent.toolName, params);
+        const summary = summarizeIntent(toolEvent.toolName, params);
         const timestamp = (/* @__PURE__ */ new Date()).toISOString();
         function failedCheck(code, explanation) {
           const pending = {
             timestamp,
-            proposed_action: intent,
+            proposed_action: summary,
             gate_status: `${allowFailure ? "UNPROTECTED" : "BLOCKED"}_${code}`,
             governing_rules: goals,
             rules_source: source,
@@ -881,7 +912,7 @@ var pdm_guard_default = definePluginEntry({
           logReceipt(
             buildBlockedReceipt({
               timestamp,
-              proposed_action: intent,
+              proposed_action: summary,
               gate_status: result.status,
               governing_rules: goals,
               rules_source: source,
@@ -897,7 +928,7 @@ var pdm_guard_default = definePluginEntry({
         }
         enqueuePendingReceipt({
           timestamp,
-          proposed_action: intent,
+          proposed_action: summary,
           gate_status: result.status,
           governing_rules: goals,
           rules_source: source,

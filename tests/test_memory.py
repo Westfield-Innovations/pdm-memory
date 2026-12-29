@@ -276,19 +276,19 @@ class TestAuditAndHeal:
         from datetime import datetime, timezone
 
         a = mem.save(
-            "Project Alpha deadline is July 10",
-            tags=["project", "alpha", "deadline"],
+            "Project Alpha budget is 10 units",
+            tags=["project", "alpha", "budget"],
             drawer="projects",
             p_magnitude=70,
             deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
             dedupe=False,
         )
         b = mem.save(
-            "Project Alpha deadline is July 15",
-            tags=["project", "alpha", "deadline"],
+            "Project Alpha budget is 15 units",
+            tags=["project", "alpha", "budget"],
             drawer="projects",
             p_magnitude=72,
-            deadline=datetime(2026, 7, 15, tzinfo=timezone.utc),
+            deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
             dedupe=False,
         )
         assert mem.count() == 2
@@ -306,13 +306,14 @@ class TestAuditAndHeal:
         assert mem.get(b) is None
         assert mem.count() == 1
         survivor = mem.list(limit=5).items[0]
-        assert "July" in survivor.text
+        assert "budget" in survivor.text
+        assert survivor.t_deadline == datetime(2026, 7, 10, tzinfo=timezone.utc)
 
     def test_dry_run_does_not_write(self, mem):
         from datetime import datetime, timezone
 
         mem.save(
-            "Launch window is August 1",
+            "Launch window is 10 minutes",
             tags=["launch", "window", "orion"],
             drawer="product",
             p_magnitude=70,
@@ -320,11 +321,11 @@ class TestAuditAndHeal:
             dedupe=False,
         )
         mem.save(
-            "Launch window is August 8",
+            "Launch window is 18 minutes",
             tags=["launch", "window", "orion"],
             drawer="product",
             p_magnitude=70,
-            deadline=datetime(2026, 8, 8, tzinfo=timezone.utc),
+            deadline=datetime(2026, 8, 1, tzinfo=timezone.utc),
             dedupe=False,
         )
         before = mem.count()
@@ -344,19 +345,19 @@ class TestAuditAndHeal:
         from unittest.mock import MagicMock
 
         mem.save(
-            "Project Alpha deadline is July 10",
-            tags=["project", "alpha", "deadline"],
+            "Project Alpha budget is 10 units",
+            tags=["project", "alpha", "budget"],
             drawer="projects",
             p_magnitude=70,
             deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
             dedupe=False,
         )
         mem.save(
-            "Project Alpha deadline is July 15",
-            tags=["project", "alpha", "deadline"],
+            "Project Alpha budget is 15 units",
+            tags=["project", "alpha", "budget"],
             drawer="projects",
             p_magnitude=72,
-            deadline=datetime(2026, 7, 15, tzinfo=timezone.utc),
+            deadline=datetime(2026, 7, 10, tzinfo=timezone.utc),
             dedupe=False,
         )
 
@@ -529,10 +530,10 @@ class TestSaveShapeAndDecaySnapshot:
         rec = mem._storage.get(mid, user="test_user")
         assert rec.metadata[MEMORY_SHAPE_KEY] == "ephemeral"
 
-    def test_save_infers_shape_from_text(self, mem):
+    def test_save_takes_the_shape_from_a_tag(self, mem):
         from pdm_memory.core.math import MEMORY_SHAPE_KEY
 
-        mid = mem.save("User was born in Kyiv", tags=["bio"])
+        mid = mem.save("User was born in Kyiv", tags=["bio", "structural"])
         rec = mem._storage.get(mid, user="test_user")
         assert rec.metadata.get(MEMORY_SHAPE_KEY) == "structural"
 

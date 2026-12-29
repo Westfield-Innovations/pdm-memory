@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Any
 
 from pdm_memory.core.signature import DrawerInfo, LinkRow, SignatureRecord
-from pdm_memory.storage.schema import carried_of
+from pdm_memory.storage.schema import carried_of, encode_compressed_fact, is_hash_marker
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,16 @@ class UpdateBatchResult:
     index: int
     id: str | None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class SyncedRow:
+    """One memory as the last sync left it: its id and content hash on each side."""
+
+    local_id: str
+    remote_id: str
+    local_hash: str
+    remote_hash: str
 
 
 # The tables behind the backup record types, each with the columns it is read in order of.
@@ -183,12 +193,88 @@ class BaseStorage(ABC):
         """
         List signatures ordered by ``p_magnitude DESC, id DESC``.
 
-        Keyset pagination: pass ``cursor_id`` from the last item of the previous page.
+        Keyset pagination: pass ``cursor_after(last item of the previous page)`` as
+        ``cursor_id``; the id of a row still stored works too.
         Optional ``tag_any``: prefer records whose ``intent_tags`` contain any token
         (drivers without native support may ignore or filter client-side).
         ``min_carried``: only rows whose carried number (P × V, 0–100) is at least this.
         """
         ...
+
+    def cursor_after(self, rec: SignatureRecord) -> str:
+        """The ``cursor_id`` of the page after *rec*.
+
+        A store whose cursor also holds the row's place in the order keeps
+        paging when that row is erased between two pages.
+        """
+        return rec.id
+
+    def search_text(
+        self,
+        words: Sequence[str],
+        user: str = "default",
+        *,
+        limit: int = 50,
+        min_pressure: float = 0.0,
+        drawer: str | None = None,
+        min_carried: float = 0.0,
+    ) -> builtins.list[SignatureRecord]:
+        """Live rows whose text holds any of *words* (lower-case), the most words first.
+
+        SQL drivers search the whole store; this fallback reads the 2,000 rows
+        of highest pressure.
+        """
+        found = []
+        for rec in self.list(
+            user=user, limit=2_000, min_pressure=min_pressure, drawer=drawer,
+            min_carried=min_carried,
+        ):
+            text = (rec.compressed_fact or "").lower()
+            hits = sum(word in text for word in words)
+            if hits:
+                found.append((hits, rec))
+        found.sort(key=lambda item: (item[0], item[1].p_magnitude, item[1].id), reverse=True)
+        return [rec for _, rec in found[:limit]]
+
+    @property
+    def sync_key(self) -> str:
+        """Names this store among those one local store is synced with."""
+        return type(self).__name__
+
+    def sync_state(self, user: str, remote: str) -> builtins.list[SyncedRow]:
+        """The memories of *user* as the last sync with *remote* left them."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no sync state")
+
+    def save_sync_state(self, user: str, remote: str, rows: Sequence[SyncedRow]) -> None:
+        raise NotImplementedError(f"{type(self).__name__} keeps no sync state")
+
+    def drop_sync_state(self, user: str, remote: str, local_ids: Sequence[str]) -> None:
+        raise NotImplementedError(f"{type(self).__name__} keeps no sync state")
+
+    def overwrite(self, memory_id: str, sig: SignatureRecord, user: str = "default") -> None:
+        """Give the row *memory_id*, deleted or not, the content of *sig*, for a sync."""
+        fields: dict[str, Any] = {
+            "intent_tags": list(sig.intent_tags or []),
+            "domain": sig.domain,
+            "p_magnitude": sig.p_magnitude,
+            "t_persistence": sig.t_persistence,
+            "phase_privilege": sig.phase_privilege,
+            "effective_spike": sig.effective_spike,
+            "t_deadline": sig.t_deadline,
+            "t_event_at": sig.t_event_at,
+            "urgency_rate": sig.urgency_rate,
+            "metadata": dict(sig.metadata or {}),
+            "validation_prediction_total": sig.validation_prediction_total,
+            "validation_prediction_correct": sig.validation_prediction_correct,
+            "is_deleted": int(sig.is_deleted),
+            "updated_at": sig.updated_at,
+        }
+        # A store that keeps only hashes has no text to give.
+        if not is_hash_marker(sig.compressed_fact):
+            fields["compressed_fact"], fields["compressed_fact_hash"] = encode_compressed_fact(
+                sig.compressed_fact, store_raw=getattr(self, "store_raw", True)
+            )
+        self.update(memory_id, user=user, **fields)
 
     def read_snapshot(self) -> AbstractContextManager[StoreSnapshot]:
         """One consistent read of the whole store, on the connection it already has."""
@@ -267,7 +353,7 @@ class BaseStorage(ABC):
             count += sum(1 for rec in page if carried_of(rec) < theta)
             if len(page) < 500:
                 return count
-            cursor = page[-1].id
+            cursor = self.cursor_after(page[-1])
 
     @abstractmethod
     def list_drawers(self, user: str = "default") -> builtins.list[DrawerInfo]:

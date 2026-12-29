@@ -88,6 +88,7 @@ mem = Memory(store="./my_app_memory.db", user="alice")
 
 # Write: PDM assigns pressure and stores a signature.
 # Optional shape: ephemeral (2h) / behavioral (90d) / structural (∞).
+# Without it, or a tag that names one, the half-life comes from the domain.
 mem.save("User prefers metric units and short answers", source="manual",
          tags=["units", "formatting", "preferences"], p_magnitude=85,
          shape="behavioral")
@@ -603,14 +604,17 @@ report = local_mem.sync(
     token="eyJ...",
     cloud_url="https://api.azus.ai",
 )
-print(report)   # SyncReport(pushed=1, pulled=0, conflicts=0, errors=0)
+print(report)   # SyncReport(pushed=1, pulled=0, deleted=0, conflicts=0, errors=0)
 
 # Pull cloud memories to local
 report = local_mem.sync(direction="pull", token="eyJ...")
 
-# Two-way sync (higher pressure wins on conflict)
+# Two-way sync (the later change wins on conflict)
 report = local_mem.sync(direction="bidirectional", token="eyJ...")
 ```
+
+Edits and deletions travel both ways, and the whole store is read, page by page.
+Use, verdicts and a changed drawer alone are not edits and do not travel.
 
 ### JWT Token Handling
 
@@ -1095,6 +1099,8 @@ mem.ingest(
 )
 
 # From a CSV file (auto-detects common column names)
+# A row already stored is skipped, so a file can be imported again.
+# A path that does not exist raises FileNotFoundError.
 mem.ingest("./old_chat_logs.csv")
 
 # With progress tracking
@@ -1103,6 +1109,11 @@ def on_progress(processed, total):
 
 mem.ingest("./large_dataset.csv", on_progress=on_progress)
 ```
+
+`deadline`, `event_at` (ISO 8601, UTC without a zone), `metadata` (a JSON object),
+`shape` and `idempotency_key` are kept as in `save`. A warning names the columns
+that match no memory field. A row with an unreadable value or a number that is
+not finite is counted in `errors`.
 
 ### Auto-Generate Signatures with an LLM
 
@@ -1406,9 +1417,9 @@ Store-free record of one Goal Loop job. See [Goal Loop preview](#goal-loop-previ
 | `decay_at(signature, now=None)` → `DecaySnapshot` | Live shape-aware decay metrics for one memory (read-only) |
 | `decay(dry_run=False)` → `dict` | Deprecated: deletes nothing, only counts the silent set; call `count_silent()` |
 | `explain(memory_id, query)` → `ExplainReport` | Show why a memory has its current pressure |
-| `list(limit, min_pressure, drawer, cursor_id)` → `MemoryListPage` | Keyset page of memories (storage list API on cloud) |
+| `list(limit, min_pressure, drawer, cursor_id)` → `MemoryListPage` | Keyset page of memories; pass `next_cursor_id` back as it is (storage list API on cloud) |
 | `sync(direction, token, cloud_url)` → `SyncReport` | Sync local ↔ cloud |
-| `ingest(data_source, mapping, llm_client, batch_size)` → `dict` | Import legacy data |
+| `ingest(data_source, mapping, llm_client, batch_size, dedupe=True)` → `dict` | Import legacy data |
 | `list_drawers()` → `List[DrawerInfo]` | List memory categories |
 | `count()` → `int` | Total memory count |
 | `close()` | Release storage connections |

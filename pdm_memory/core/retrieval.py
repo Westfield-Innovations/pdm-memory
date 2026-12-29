@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 WORD_PATTERN = re.compile(r"\b[a-zA-Z]{3,}\b")
 # Recall cues in any script; torsion and alignment keep WORD_PATTERN.
 CUE_WORD_PATTERN = re.compile(r"\b[^\W\d_]{3,}\b")
+# A number names a date, a room or a flight; one digit is in too many texts.
+CUE_NUMBER_PATTERN = re.compile(r"\b\d{2,}\b")
 # Standalone numerics only — reject Q3 / v2 / H1 bleed into factual torsion
 NUMBER_PATTERN = re.compile(r"(?<![A-Za-z])-?\d+(?:\.\d+)?(?![A-Za-z])")
 
@@ -403,8 +405,12 @@ class RetrievalEngine:
             coupled.append((coupling, hit))
 
         # Sort: event-window matches first (when query is time-relative),
-        # then coupling × P_eff × (1 + deadline urgency + window boost).
-        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[int, float]:
+        # then facts whose text holds every term of the query, then
+        # coupling × P_eff × (1 + deadline urgency + window boost).
+        # One term is no exact match: half the store may hold it.
+        terms = set(self._cue_terms(query)) if query else set()
+
+        def _rank_key(item: tuple[NodeCoupling, MemoryHit]) -> tuple[int, int, float]:
             coupling, hit = item
             in_window = 1 if self._hit_in_event_window(hit, event_window) else 0
             window_boost = _EVENT_WINDOW_RANK_BOOST if in_window else 0.0
@@ -414,7 +420,8 @@ class RetrievalEngine:
                 * hit.intent_weight
                 * (1.0 + _TEMPORAL_RANK_BOOST * (hit.e_temporal or 0.0) + window_boost)
             )
-            return (in_window, score)
+            exact = len(terms) > 1 and terms <= set(self._cue_terms(hit.text or ""))
+            return (in_window, int(exact), score)
 
         coupled.sort(key=_rank_key, reverse=True)
 
@@ -763,6 +770,12 @@ class RetrievalEngine:
     def _cue_words(text: str) -> list[str]:
         """The words of a recall cue in any script, lower-cased, stopwords dropped."""
         return [w for w in CUE_WORD_PATTERN.findall(text.lower()) if w not in _STOPWORDS]
+
+    @staticmethod
+    def _cue_terms(text: str) -> list[str]:
+        """The words and numbers a text can be searched for, each once."""
+        found = [*RetrievalEngine._cue_words(text), *CUE_NUMBER_PATTERN.findall(text)]
+        return list(dict.fromkeys(found))
 
     @staticmethod
     def _tokenize_query(query: str) -> list[str]:
