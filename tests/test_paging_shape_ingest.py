@@ -29,7 +29,7 @@ def _fill(mem, count=9):
     ]
 
 
-# --- SDK-13 ---------------------------------------------------------------
+# --- paging ---------------------------------------------------------------
 
 
 def test_paging_goes_on_when_the_cursor_row_is_erased(mem):
@@ -82,7 +82,7 @@ def test_a_continuation_goes_on_when_its_row_is_erased(mem, cue, count):
     assert len(seen) == len(ids) and set(seen) == set(ids)
 
 
-# --- SDK-14 ---------------------------------------------------------------
+# --- memory shape ---------------------------------------------------------
 
 
 @pytest.mark.parametrize("tags", [["invoice", "status", "page"], ["billing", "links", "web"]])
@@ -100,7 +100,7 @@ def test_a_word_in_the_text_does_not_make_a_fact_permanent(mem):
     assert mem.explain(mid).memory_shape is None
 
 
-# --- SDK-15 ---------------------------------------------------------------
+# --- ingest of stored rows ------------------------------------------------
 
 CSV = (
     "text,importance,tags,deadline,event_at,metadata,shape,colour\n"
@@ -157,7 +157,7 @@ def test_a_cell_that_cannot_be_read_fails_its_row_only(mem, bad):
     assert counts == {"saved": 1, "skipped": 0, "errors": 1}
 
 
-# --- SDK-16 ---------------------------------------------------------------
+# --- CSV input ------------------------------------------------------------
 
 
 def test_a_wrong_path_is_an_error(mem, tmp_path):

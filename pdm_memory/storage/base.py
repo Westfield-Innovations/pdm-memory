@@ -7,7 +7,7 @@
 """
 BaseStorage — Abstract interface for all PDM storage backends.
 
-Task 1.1: Any backend (SQLite, cloud, Postgres, Redis…) must implement
+Any backend (SQLite, cloud, Postgres, Redis…) must implement
 this contract.  The Memory class depends only on BaseStorage — it never
 knows which driver is active.
 """

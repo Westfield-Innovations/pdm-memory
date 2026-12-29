@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Auto-Signature Generator — Task 3.2
+Auto-Signature Generator
 
 Uses an LLM to auto-generate:
   1. compressed_fact   — ≤500 char compressed memory from raw text

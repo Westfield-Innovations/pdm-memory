@@ -20,8 +20,8 @@ whole feature outside the frozen surface.
         field_id="work",
     )
 
-One call, one event row, two signatures, one mention, one entity — which is
-AC1 stated as an API rather than as a schema.
+One call, one event row, two signatures, one mention, one entity: the
+raw content is stored once, however many facts come from it.
 
 ``about`` takes one name or several, each with a type. A plain string is a
 person; a mapping gives ``name`` and, optionally, ``entity_type``; a list holds
@@ -723,7 +723,7 @@ class EventLog:
         self._storage.merge_entities(keep_id, merge_id, method=method)
 
     # ------------------------------------------------------------------
-    # Fields — who belongs where, and when (TKT-102)
+    # Fields — who belongs where, and when
     # ------------------------------------------------------------------
 
     def add_field_membership(

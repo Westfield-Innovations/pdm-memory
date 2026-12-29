@@ -25,8 +25,8 @@ Their docstring records getting that wrong first: a fact that once held a
 field and later left it still has rows, so an emptiness test hides it, and it
 disappears from every field except the one it no longer belongs to.
 
-The third rule is this SDK's, and it is what carries the ticket's "unless an
-active relationship or joint membership exists". It also keeps a store that
+The third rule is this SDK's, and it is what lets an active relationship
+or a joint membership show a fact across fields. It also keeps a store that
 has never filed anything working: without it, switching on a field would empty
 every query.
 
@@ -139,9 +139,9 @@ class FieldScopedRetrievalEngine(RetrievalEngine):
             [r.id for r in records], field, at, user=user
         )
 
-        # The subject is the second layer, not the first: it is what carries
-        # the ticket's "unless an active relationship or joint membership
-        # exists", which the server's scope filter leaves to its own gate.
+        # The subject is the second layer, not the first: it is what lets
+        # an active relationship or a joint membership show a fact, which the
+        # server's scope filter leaves to its own gate.
         visible_entities = self._storage.entities_visible_in(
             field, at, follow_links=follow_links, user=user
         )

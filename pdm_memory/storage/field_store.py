@@ -789,9 +789,8 @@ class FieldStore:
         """
         The entities a question asked inside *field_id* may return at *at*.
 
-        Members of the field, plus whatever a live link reaches from them —
-        the ticket's "unless an active relationship or joint membership
-        exists". Both halves are evaluated at the same instant, so a link that
+        Members of the field, plus whatever a live link reaches from them:
+        an active relationship or a joint membership opens the field. Both halves are evaluated at the same instant, so a link that
         ended yesterday stops granting anything today without anyone having to
         clean it up.
         """

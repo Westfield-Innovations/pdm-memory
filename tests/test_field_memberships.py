@@ -1,8 +1,8 @@
 """
-TKT-102 — dynamic membership in overlapping fields.
+Dynamic membership in overlapping fields.
 
-The acceptance criteria, one class each, plus the boundary cases the ticket's
-wording leaves open. AC2 is the one worth reading twice: isolation is not
+One class per promise, plus the boundary cases. The leak between fields is the
+one worth reading twice: isolation is not
 proved by something failing to appear. It is proved by the same fact appearing
 when a live link reaches it and disappearing when that link has ended.
 """
@@ -35,7 +35,7 @@ def person(log: EventLog, name: str, field: str) -> str:
     return log.mention(name, field_id=field, signature_id=f"s-{name}-{field}")
 
 
-class TestAC1OverlappingMembership:
+class TestOverlappingMembership:
     """
     An entity can belong to Work, Personal and Project at once, in overlapping
     or distinct windows.
@@ -88,7 +88,7 @@ class TestAC1OverlappingMembership:
         assert other_role != first
 
 
-class TestAC2NoCrossFieldLeak:
+class TestNoCrossFieldLeak:
     """
     Queries in one field do not return entities from another without an
     explicit, active link.
@@ -190,7 +190,7 @@ class TestAC2NoCrossFieldLeak:
         assert len(plain) >= 2
 
 
-class TestAC3BoundaryValidation:
+class TestBoundaryValidation:
     """link() and add_field_membership() validate and write timestamp bounds."""
 
     def test_an_end_before_the_start_is_refused(self, log):

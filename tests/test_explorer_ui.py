@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+import shutil
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -116,3 +118,26 @@ class TestExplorerRunsNoInjectedScript:
         for template in markup:
             for value in re.findall(r"\$\{((?:[^{}]|\{[^{}]*\})*)\}", template):
                 assert safe.match(value.strip()), f"{value!r} goes into the page unescaped"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_page_script_handles_late_and_empty_answers() -> None:
+    run = subprocess.run(
+        ["node", str(Path(__file__).with_name("explorer_page.cjs")), str(STATIC_DIR / "index.html")],
+        capture_output=True, encoding="utf-8", timeout=60,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.count("ok ") == 4
+
+
+def test_a_permanent_delete_leaves_no_text_in_the_file(explorer_db: Path, client: TestClient) -> None:
+    page = client.get("/").text
+    assert "Delete this memory permanently? It cannot be restored." in page
+    node = next(n for n in client.get("/api/v1/memory-map").json()["nodes"] if "dark mode" in n["text"])
+    assert b"dark mode" in explorer_db.read_bytes()
+    assert client.delete(f"/api/v1/memories/{node['id']}").status_code == 200
+    assert b"dark mode" not in explorer_db.read_bytes()
+    with Memory(store=str(explorer_db), user="default") as mem:
+        rows = mem._storage.list(user="default", include_deleted=True)
+    assert node["id"] not in {r.id for r in rows} and len(rows) == 2
+    assert client.delete(f"/api/v1/memories/{node['id']}").status_code == 404

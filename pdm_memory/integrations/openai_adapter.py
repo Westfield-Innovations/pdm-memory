@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-OpenAI Adapter — Task 4.1
+OpenAI Adapter
 
 Wraps an OpenAI client so that PDM memories are automatically:
   1. Injected into the system prompt before each AI call.

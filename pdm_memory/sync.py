@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Memory Sync Utility — Task 2.3
+Memory Sync Utility
 
 mem.sync() copies signatures between a local SQLite store and the AZUS cloud.
 

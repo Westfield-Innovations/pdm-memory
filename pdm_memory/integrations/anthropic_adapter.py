@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-Anthropic Adapter — Task 4.1
+Anthropic Adapter
 
 Wraps an Anthropic client for automatic PDM memory injection and saving.
 

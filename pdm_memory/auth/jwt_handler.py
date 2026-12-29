@@ -3,7 +3,7 @@
 # MODIFICATION PROHIBITED. USE AS SHIPPED.
 
 """
-JWT Auth Handler — Task 2.2
+JWT Auth Handler
 
 Manages Bearer token authentication for cloud storage requests.
 Optionally handles refresh-token flows automatically on 401.

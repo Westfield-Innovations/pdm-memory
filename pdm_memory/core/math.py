@@ -338,7 +338,7 @@ def calculate_incremental_decay(
 
 
 # ---------------------------------------------------------------------------
-# Task 1.3: Temporal geometry (PDM-T), ported from models.py
+# Temporal geometry (PDM-T), ported from models.py
 # ---------------------------------------------------------------------------
 
 

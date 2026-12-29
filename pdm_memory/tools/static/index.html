@@ -1020,6 +1020,7 @@
     }
 
     let projectedDays = 0;
+    let searchQuery = ""; // the query whose answer is on screen; "" when none is
     let searchHitIds = new Set();
     let searchLinkKeys = new Set();
     let ctxTargetNode = null;
@@ -1089,7 +1090,7 @@
     }
 
     function applySearchStyles() {
-      const searching = searchHitIds.size > 0;
+      const searching = searchQuery !== "";
       gNodes.selectAll("g.node").classed("search-hit", (d) => searching && searchHitIds.has(d.id));
       gNodes.selectAll("g.node").classed(
         "search-dim",
@@ -1103,17 +1104,39 @@
     }
 
     let searchTimer = null;
+    let searchRequest = null;
+
+    function showSearch(query, hitIds) {
+      searchQuery = query;
+      searchHitIds = hitIds;
+      searchLinkKeys = new Set();
+    }
+
     async function runSearch(query) {
       const q = (query || "").trim();
-      searchHitIds = new Set();
-      searchLinkKeys = new Set();
+      // An answer to an earlier query must not replace the one to this query.
+      if (searchRequest) searchRequest.abort();
+      searchRequest = null;
       if (!q) {
+        const wasSearching = searchQuery !== "";
+        showSearch("", new Set());
         applySearchStyles();
+        if (wasSearching) setStatus(storeStatus());
         return;
       }
+      const request = new AbortController();
+      searchRequest = request;
       try {
-        const data = await apiFetch(`/api/v1/search?q=${encodeURIComponent(q)}&k=30`);
-        searchHitIds = new Set((data.hits || []).map((h) => h.id));
+        const data = await apiFetch(`/api/v1/search?q=${encodeURIComponent(q)}&k=30`, {
+          signal: request.signal,
+        });
+        if (searchRequest !== request) return;
+        showSearch(q, new Set((data.hits || []).map((h) => h.id)));
+        if (!searchHitIds.size) {
+          applySearchStyles();
+          setStatus(`Nothing found for “${q}”`);
+          return;
+        }
         graphData.links.forEach((l) => {
           const s = typeof l.source === "object" ? l.source.id : l.source;
           const t = typeof l.target === "object" ? l.target.id : l.target;
@@ -1126,6 +1149,9 @@
         applySearchStyles();
         setStatus(`Search · ${searchHitIds.size} signatures`);
       } catch (err) {
+        if (searchRequest !== request) return;
+        showSearch("", new Set());
+        applySearchStyles();
         setStatus(`Search failed: ${err.message}`);
       }
     }
@@ -1137,6 +1163,7 @@
 
     function showContextMenu(event, d) {
       event.preventDefault();
+      event.stopPropagation(); // the page closes the menu on a right click elsewhere
       ctxTargetNode = d;
       const menu = document.getElementById("ctx-menu");
       menu.style.left = `${event.clientX}px`;
@@ -1164,7 +1191,7 @@
     }
 
     async function deleteNode(d) {
-      if (!window.confirm("Delete this memory permanently?")) return;
+      if (!window.confirm("Delete this memory permanently? It cannot be restored.")) return;
       try {
         await apiFetch(`/api/v1/memories/${d.id}`, { method: "DELETE" });
         setStatus("Deleted · reloading…");
@@ -1435,6 +1462,7 @@
 
     let simulation = null;
     let graphData = { nodes: [], links: [] };
+    let storeName = "";
     let torsionReports = [];
     let focusedId = null;
     let neighborIds = new Set();
@@ -1450,6 +1478,11 @@
 
     function setStatus(msg) {
       document.getElementById("status").textContent = msg;
+    }
+
+    function storeStatus() {
+      if (!graphData.nodes.length) return "No memories in store.";
+      return `${graphData.nodes.length} signatures · ${graphData.links.length} resonance arcs · ${storeName}`;
     }
 
     function nodeVisible(d) {
@@ -1909,6 +1942,10 @@
       }
 
       graphData = { nodes, links };
+      storeName = data.store;
+      // A filter or a focus on something that is gone would hide or describe it still.
+      if (!nodes.some(nodeVisible)) setDrawerFilter("__all__");
+      if (focusedId && !nodes.some((n) => n.id === focusedId)) clearFocus();
 
       document.getElementById("stat-count").textContent = String(data.count);
       document.getElementById("stat-links").textContent = String(links.length);
@@ -1927,9 +1964,11 @@
 
       if (!nodes.length) {
         document.getElementById("empty").classList.remove("hidden");
-        gSignals.selectAll("*").remove();
+        if (simulation) simulation.stop();
+        [gNodes, gLinks, gTorsionLinks, gSignals].forEach((g) => g.selectAll("*").remove());
         signalParticles = [];
-        setStatus("No memories in store.");
+        hideTooltip();
+        setStatus(storeStatus());
         return;
       }
       document.getElementById("empty").classList.add("hidden");
@@ -2088,12 +2127,12 @@
       if (!lifeAnimating && !reducedMotion) startLifeLoop();
 
       applyFilterStyles();
-      setStatus(
-        `${data.count} signatures · ${links.length} resonance arcs · ${data.store}`
-      );
+      setStatus(storeStatus());
     }
 
+    let loadTurn = 0;
     async function load(options = {}) {
+      const turn = ++loadTurn;
       const {
         preserveLayout = false,
         preserveProjection = false,
@@ -2115,6 +2154,7 @@
           const tor = await torRes.json();
           reports = tor.reports || [];
         }
+        if (turn !== loadTurn) return; // a later load has started
         torsionReports = reports;
         if (!preserveProjection) {
           projectedDays = 0;
@@ -2127,7 +2167,10 @@
         if (focusNodeId) {
           focusResolvedNode(focusNodeId);
         }
+        // The answer on screen was about the old set of memories.
+        if (map.nodes.length) runSearch(document.getElementById("search-input").value);
       } catch (err) {
+        if (turn !== loadTurn) return;
         setStatus("Failed to load: " + err.message);
         console.error(err);
       }
@@ -2179,9 +2222,10 @@
       const btn = e.target.closest("button[data-action]");
       if (!btn || !ctxTargetNode) return;
       const action = btn.dataset.action;
+      const target = ctxTargetNode; // hiding the menu forgets it
       hideContextMenu();
-      if (action === "reinforce") reinforceNode(ctxTargetNode);
-      if (action === "delete") deleteNode(ctxTargetNode);
+      if (action === "reinforce") reinforceNode(target);
+      if (action === "delete") deleteNode(target);
     });
 
     document.addEventListener("click", () => hideContextMenu());

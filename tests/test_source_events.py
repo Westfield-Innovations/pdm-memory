@@ -1,7 +1,7 @@
 """
-TKT-101 — append-only event log, entities, and the mention layer.
+Append-only event log, entities, and the mention layer.
 
-The tests are grouped by the acceptance criterion each one answers, plus the
+The tests are grouped by the promise each one checks, plus the
 two regressions that would otherwise pass review while being false: foreign
 keys that parse but enforce nothing, and a uniqueness index defeated by NULLs.
 """
@@ -69,11 +69,11 @@ def make_sig(text: str, **overrides) -> SignatureRecord:
 
 
 # ---------------------------------------------------------------------------
-# AC1 — one event, many signatures, raw content stored once
+# One event, many signatures, raw content stored once
 # ---------------------------------------------------------------------------
 
 
-class TestAC1OneEventManySignatures:
+class TestOneEventManySignatures:
     def test_one_event_yields_many_signatures(self, driver):
         event_id = driver.save_source_event(make_event(), payload="Orion moved to Friday")
 
@@ -137,11 +137,11 @@ class TestAC1OneEventManySignatures:
 
 
 # ---------------------------------------------------------------------------
-# AC2 — history is not rewritten or deleted
+# History is not rewritten or deleted
 # ---------------------------------------------------------------------------
 
 
-class TestAC2AppendOnly:
+class TestAppendOnly:
     def test_update_source_event_raises_append_only(self, driver):
         event_id = driver.save_source_event(make_event())
         with pytest.raises(AppendOnlyViolation) as excinfo:
@@ -330,15 +330,15 @@ class TestSourceActorsAndOwner:
 
 
 # ---------------------------------------------------------------------------
-# AC3 — entity ↔ signature relations, indexed and enforced
+# Entity ↔ signature relations, indexed and enforced
 # ---------------------------------------------------------------------------
 
 
-class TestAC3Relations:
+class TestRelations:
     def test_signature_fk_rejects_unknown_event(self, driver):
         """
         Regression: SQLite leaves foreign_keys OFF per connection. Without the
-        pragma this passes silently and AC3 is decorative.
+        pragma this passes silently and the relation is decorative.
         """
         sig = make_sig("Orion release moved")
         driver.save(sig)
@@ -583,7 +583,7 @@ class TestContentHashContract:
     def test_golden_vectors_match_the_committed_fixture(self):
         """
         Companion asserts against this same file. A drift here is the failure
-        mode that breaks AC1 silently through sync rather than loudly at the
+        mode that breaks deduplication silently through sync rather than loudly at the
         call site, so the fixture is committed rather than computed.
         """
         fixture = json.loads(
@@ -666,8 +666,8 @@ class TestDefaultedOccurredAt:
         """
         Regression. A caller who does not supply occurred_at gets one filled
         in — and if that invented moment entered the hash, ingesting the same
-        message twice would make two events a millisecond apart. AC1 would
-        fail on the most ordinary path there is.
+        message twice would make two events a millisecond apart.
+        Deduplication would fail on the most ordinary path there is.
         """
         payload = "Moved the Orion release review to Friday."
         first = driver.save_source_event(
