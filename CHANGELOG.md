@@ -185,6 +185,16 @@
 - `Memory.ingest` and `EventLog.extract_signatures` take `llm_model`, and raise
   `SignatureModelError` when the provider refuses the model or key (401, 403,
   404). Before, the rows were skipped without an error.
+- Fix: `ContextWindowManager.fit` counted only the memory text, so the block
+  `format_for_prompt` builds could take several times `max_tokens`. It now
+  counts the finished block, so a small budget holds fewer memories.
+- Fix: in the Explorer, "Resolve with AI" without a working Ollama merged the
+  pair by a rule that takes the first fact as right, and erased both notes.
+  `POST /api/v1/torsion/resolve` now changes nothing then: it answers
+  `ok: false`, `needs_confirmation: true` and a draft to send back as
+  `reconciled_text`. `use_ai: false` still merges by the rule.
+- Fix: the Explorer's projected decay showed values 20% too low, and decayed
+  memories that do not fade.
 
 ## 0.3.1
 

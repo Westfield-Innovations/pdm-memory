@@ -52,7 +52,8 @@ class ContextWindowManager:
 
     def fit(self, hits: list[MemoryHit]) -> list[MemoryHit]:
         """
-        Return the highest-pressure subset of hits that fits within max_tokens.
+        Return the highest-pressure subset of hits whose formatted block
+        (``format_for_prompt``) fits within max_tokens.
 
         Memories are sorted by p_effective descending.  The lowest-p ones
         are dropped first to respect the token budget.
@@ -73,13 +74,13 @@ class ContextWindowManager:
         used_tokens = 0
 
         for hit in sorted_hits:
-            tokens = self.count_tokens(hit.text)
-            if used_tokens + tokens <= self.max_tokens:
+            tokens = self.count_tokens(self.format_for_prompt([*kept, hit]))
+            if tokens <= self.max_tokens:
                 kept.append(hit)
-                used_tokens += tokens
+                used_tokens = tokens
             else:
                 logger.debug(
-                    "[CTX] Trimmed memory %s (P=%.1f, tokens=%d): budget exhausted",
+                    "[CTX] Trimmed memory %s (P=%.1f): the block would take %d tokens",
                     hit.id[:8], hit.p_effective, tokens,
                 )
 

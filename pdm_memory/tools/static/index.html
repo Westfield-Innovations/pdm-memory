@@ -1026,20 +1026,14 @@
     let ctxTargetNode = null;
     let activeTorsionReport = null;
 
+    /** Same law as weight_of() in core/math.py; a null half_life never decays. */
     function computeProjectedPEff(d, extraDays) {
-      const hl = Number(d.half_life) || 30;
-      const lambda = Math.log(2) / hl;
-      const touch = Number(d.days_since_touch || 0) + extraDays;
-      const created = Number(d.days_since_created || 0) + extraDays;
-      const grace = Number(d.t_persistence || 30);
-      let decay = 0;
-      if (created > grace) {
-        decay = 1 - Math.exp(-lambda * touch);
-      }
-      decay = Math.max(0, Math.min(1, decay));
-      const v = (Number(d.v_correct || 0) + 1) / (Number(d.v_total || 0) + 2);
-      const p = Number(d.p_magnitude || 0);
-      return Math.max(0, Math.min(100, p * v * (1 - decay) * 0.8));
+      const touch = d.days_since_touch + extraDays;
+      const created = d.days_since_created + extraDays;
+      const decays = d.half_life > 0 && created > d.t_persistence;
+      const kept = decays ? Math.exp((-Math.log(2) * touch) / d.half_life) : 1;
+      const v = (d.v_correct + 1) / (d.v_total + 2);
+      return Math.max(0, Math.min(100, d.p_magnitude * v * kept));
     }
 
     function displayPEffective(d) {
@@ -1211,9 +1205,20 @@
       document.getElementById("torsion-fact-b").textContent = `B: ${report.signature_b_text}`;
       document.getElementById("torsion-explain").textContent =
         `[${Number(report.torsion_score).toFixed(2)}] ${report.conflict_kind} — ${report.explanation}`;
-      document.getElementById("torsion-draft").value = "";
+      setTorsionDraft("");
       document.getElementById("torsion-resolve-status").textContent = "";
       focusTorsionPair(report);
+    }
+
+    function setTorsionDraft(text) {
+      document.getElementById("torsion-draft").value = text;
+      labelResolveButton();
+    }
+
+    /** With text in the box the button saves that text; the AI is not asked. */
+    function labelResolveButton() {
+      const typed = document.getElementById("torsion-draft").value.trim();
+      document.getElementById("btn-resolve-ai").textContent = typed ? "Merge with this text" : "Resolve with AI";
     }
 
     function closeTorsionResolve() {
@@ -1223,7 +1228,8 @@
     }
 
     async function resolveTorsionWithAI() {
-      if (!activeTorsionReport) return;
+      const report = activeTorsionReport;
+      if (!report) return;
       const btn = document.getElementById("btn-resolve-ai");
       const draft = document.getElementById("torsion-draft").value.trim();
       btn.disabled = true;
@@ -1233,17 +1239,21 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            signature_a_id: activeTorsionReport.signature_a_id,
-            signature_b_id: activeTorsionReport.signature_b_id,
+            signature_a_id: report.signature_a_id,
+            signature_b_id: report.signature_b_id,
             use_ai: true,
             reconciled_text: draft || null,
           }),
         });
+        if (data.needs_confirmation) {
+          if (activeTorsionReport !== report) return; // the draft is for another pair
+          setTorsionDraft(data.reconciled_text);
+          document.getElementById("torsion-resolve-status").textContent =
+            "The AI gave no answer. Both notes are unchanged. This draft assumes fact A is right: check it, then merge.";
+          return;
+        }
         const newId = data.new_memory_id;
-        const mergeFromIds = data.deleted_ids || [
-          activeTorsionReport.signature_a_id,
-          activeTorsionReport.signature_b_id,
-        ];
+        const mergeFromIds = data.deleted_ids || [report.signature_a_id, report.signature_b_id];
         closeTorsionResolve();
         await load({
           preserveLayout: true,
@@ -2234,6 +2244,7 @@
     });
 
     document.getElementById("btn-resolve-ai").addEventListener("click", () => resolveTorsionWithAI());
+    document.getElementById("torsion-draft").addEventListener("input", labelResolveButton);
     document.getElementById("btn-resolve-close").addEventListener("click", () => {
       closeTorsionResolve();
       clearFocus();
