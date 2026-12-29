@@ -20,14 +20,18 @@ from __future__ import annotations
 import builtins
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import datetime, timezone
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlencode
 
 from pdm_memory.auth.jwt_handler import JWTAuth
 from pdm_memory.core.math import MEMORY_SHAPE_KEY
 from pdm_memory.core.signature import DrawerInfo, SignatureRecord
-from pdm_memory.storage.base import BaseStorage, SaveBatchResult, UpdateBatchResult
+from pdm_memory.storage.base import BaseStorage, SaveBatchResult, UpdateBatchResult, best_by_text
 from pdm_memory.storage.errors import (
     CloudConflictError,
     CloudNotFoundError,
@@ -44,6 +48,11 @@ DEFAULT_CLOUD_URL = "https://api.azus.ai"
 _API_BATCH_MAX = 100
 # Must match companion_api.pdm.apis.pdm_views._RETRIEVE_MAX_PAGE_SIZE
 _API_PAGE_MAX = 200
+# Most values of one filter a request carries; the SQL stores read as many.
+_FILTER_VALUES_MAX = 32
+# The server refuses a longer word, and web servers a request line over about 4 KB.
+_FILTER_WORD_MAX = 128
+_FILTER_BYTES_MAX = 3_000
 _API_DECAY_RATE_MIN = 0.01
 _API_DECAY_RATE_MAX = 0.5
 _API_URGENCY_MIN = 1.0
@@ -157,6 +166,11 @@ class CloudDriver(BaseStorage):
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._user = user
+        # Whether the server lists ``filters_applied`` (None until a list answered),
+        # and the filters it was asked for and left out.
+        self._server_filters: bool | None = None
+        self._refused: frozenset[str] = frozenset()
+        self._local = threading.local()
 
     # ------------------------------------------------------------------
     # BaseStorage
@@ -164,14 +178,49 @@ class CloudDriver(BaseStorage):
 
     #: The server writes support links at ingest (``rests_on``); Memory passes them here.
     support_at_ingest = True
-    # Tags, weight and text are matched here, not by the server.
-    filters_locally = True
+    @property
+    def filters_locally(self) -> bool:
+        """Whether tags, weight and text are matched here and not by the server.
+
+        True until a response lists ``filters_applied`` and has not left out a
+        filter that was asked; an older server never lists them.
+        """
+        return not (self._server_filters and not self._refused)
+
+    @property
+    def filters_known(self) -> bool:
+        """Whether a response has told this driver what the server filters."""
+        return self._server_filters is not None
+
+    def _learn_filters(self, data: dict, asked: set[str]) -> None:
+        """Note from a list response whether the server filters, and what it left out."""
+        applied = data.get("filters_applied")
+        self._server_filters = isinstance(applied, builtins.list)
+        if self._server_filters:
+            names = {str(name) for name in applied}
+            self._refused = frozenset((self._refused | asked) - names)
+
+    @contextmanager
+    def fact_lock(self, user: str, fact_hashes: Sequence[str]) -> Generator[None]:
+        """
+        Ask the server to check and save in one step inside the block.
+
+        ``save`` then sends ``dedupe``; an older server ignores it and saves as
+        before. A batch does not: only single saves are guarded.
+        """
+        self._local.dedupe = True
+        try:
+            yield
+        finally:
+            self._local.dedupe = False
 
     def save(self, sig: SignatureRecord, *, rests_on: builtins.list[str] | None = None) -> str:
         """POST /api/v1/pdm/ingest — create a new signature in the cloud."""
         payload = self._record_to_payload(sig)
         if rests_on:
             payload["rests_on"] = list(rests_on)
+        if getattr(self._local, "dedupe", False):
+            payload["dedupe"] = True
         resp = self._post("/api/v1/pdm/ingest", payload)
         data = resp.json()
         cloud_id = data.get("id") or data.get("signature_id") or sig.id
@@ -540,22 +589,48 @@ class CloudDriver(BaseStorage):
 
         Storage scan endpoint (no retrieve side effects). Pages transparently
         when ``limit`` exceeds ``_API_PAGE_MAX`` (server max page size).
-        Optional ``tag_any``, ``min_carried`` and ``fact_any`` are filtered client-side.
+        Optional ``tag_any``, ``min_carried`` and ``fact_any`` are sent to the server
+        and checked here too. A server that does not say it applied one
+        (``filters_applied``) is read in larger pages and filtered here.
         """
         if limit <= 0:
             return []
 
-        tags = {t.strip().lower() for t in (tag_any or ()) if t and str(t).strip()}
+        tag_list = tag_words(tag_any)[:_FILTER_VALUES_MAX]
+        tags = set(tag_list)
         # Over-fetch when tag-filtering so callers can still fill ``limit`` matches.
-        words = tag_words(fact_any)
-        filtered = bool(tags) or bool(words) or min_carried > 0
-        need = limit if not filtered else min(max(limit * 5, limit), 2_000)
+        words = tag_words(fact_any)[:_FILTER_VALUES_MAX]
+        asked = {
+            name
+            for name, value in (
+                ("tag_any", tags),
+                ("fact_any", words),
+                ("min_carried", min_carried > 0),
+            )
+            if value
+        }
+
+        # A filter that does not fit the address is left out and applied here only.
+        filters: dict = {}
+        room = _FILTER_BYTES_MAX
+        for name, values in (("tag_any", tag_list), ("fact_any", words)):
+            size = len(urlencode({name: values}, doseq=True))
+            if values and size <= room and max(map(len, values)) <= _FILTER_WORD_MAX:
+                filters[name] = values
+                room -= size
+        if min_carried > 0:
+            filters["min_carried"] = min_carried
+        sent = set(filters)
 
         records: builtins.list[SignatureRecord] = []
         next_cursor = cursor_id
         path = "/api/v1/pdm/signatures"
 
-        while len(records) < need:
+        while True:
+            exact = bool(self._server_filters) and asked == sent and not asked & self._refused
+            need = limit if exact or not asked else min(max(limit * 5, limit), 2_000)
+            if len(records) >= need:
+                break
             page_limit = min(need - len(records), _API_PAGE_MAX)
             params: dict = {"limit": page_limit, "min_p": min_pressure}
             if drawer:
@@ -564,6 +639,7 @@ class CloudDriver(BaseStorage):
                 params["cursor_id"] = next_cursor
             if include_deleted:
                 params["include_deleted"] = "true"
+            params.update(filters)
 
             resp = self._get(path, params=params)
             data = resp.json()
@@ -578,6 +654,7 @@ class CloudDriver(BaseStorage):
                     "List response missing 'signatures' list",
                     path=path,
                 )
+            self._learn_filters(data, sent)
 
             page_records = [
                 self._payload_to_record(item)
@@ -619,6 +696,49 @@ class CloudDriver(BaseStorage):
                 break
 
         return records[:limit]
+
+    def search_text(
+        self,
+        words: Sequence[str],
+        user: str = "default",
+        *,
+        limit: int = 50,
+        min_pressure: float = 0.0,
+        drawer: str | None = None,
+        min_carried: float = 0.0,
+    ) -> builtins.list[SignatureRecord]:
+        """The *limit* rows whose text holds the most of *words*, as the SQL stores answer.
+
+        The server lists the rows that hold any word, strongest first. Rows that
+        hold every word come before all others and the list is in pressure order,
+        so reading stops once *limit* of them are in. A server without ``fact_any``
+        is read as the base class does.
+        """
+        words = tag_words(words)[:16]
+        if not words:
+            return []
+        rows: builtins.list[SignatureRecord] = []
+        whole = 0
+        cursor: str | None = None
+        page_size = 500
+        while True:
+            page = self.list(
+                user=user, limit=page_size, min_pressure=min_pressure, drawer=drawer,
+                cursor_id=cursor, min_carried=min_carried, fact_any=words,
+            )
+            if not self._server_filters or "fact_any" in self._refused:
+                return super().search_text(
+                    words, user, limit=limit, min_pressure=min_pressure, drawer=drawer,
+                    min_carried=min_carried,
+                )
+            rows.extend(page)
+            whole += sum(
+                all(word in (rec.compressed_fact or "").lower() for word in words)
+                for rec in page
+            )
+            if len(page) < page_size or whole >= limit:
+                return best_by_text(rows, words, limit)
+            cursor = self.cursor_after(page[-1])
 
     def count(self, user: str = "default") -> int:
         """

@@ -41,6 +41,7 @@ class EventfulPostgresDriver(FieldStore, EventStoreMixin, PostgresDriver):
     def __init__(self, dsn: str, store_raw: bool = True) -> None:
         super().__init__(dsn=dsn, store_raw=store_raw)
         conn = self._conn()
+        self._lock_setup(conn)
         apply_event_migrations_postgres(conn)
         apply_field_migrations_postgres(conn)
         conn.commit()

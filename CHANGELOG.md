@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- Fix: in a cloud store, callers saving the same fact at the same moment left
+  several rows. `save` now sends `dedupe`, so a server that knows it checks and
+  saves in one step. An older server ignores it. `save_many` is not guarded.
+- Fix: several programs opening one Postgres store at the same moment could fail
+  with a deadlock or a duplicate table. They now set it up one at a time.
+- Fix: `import_json` into a store whose ids another user already holds counted
+  every row in `errors` with no reason. The result now adds `id_taken` (the row
+  positions) and `reason`, and `pdm-cli import` prints it. Such rows are still
+  refused, never moved or overwritten, and nothing of the other user is shown.
+- Fix: `Memory.ingest` slept 0.2 s between batches of 50 rows even without a
+  model client, which was 94% of its time. `BatchProcessor` now pauses by
+  default only when the ingester calls a model; a `delay_seconds` you set is
+  always kept.
+- Fix: in Postgres, `recall` right after a bulk import took seconds (2.4 s at
+  10,000 rows, 20 s at 50,000) until the server had refreshed its statistics.
+  The tag filter is now written so its plan does not depend on them.
+- Fix: callers saving with one `idempotency_key` at the same moment got a raw
+  `UniqueViolation` or `IntegrityError`. `save` now gives every caller the
+  existing id, as a later repeat did; `save_many` counts the row as skipped
+  and keeps the rest of the batch. Only that index's violation is handled; in
+  Postgres the caller's own transaction stays usable. A key of a deleted memory
+  can be used again.
+- Fix: callers saving the same fact at the same moment left several rows. With
+  `dedupe` on, `save` and `save_many` now check and insert in one step (a write
+  lock in SQLite, an advisory lock per user and fact in Postgres), so one row
+  remains and every caller gets its id. Different facts do not wait on each other.
+- Fix: in a cloud store, every `recall` downloaded the whole store. The driver
+  now sends `tag_any`, `fact_any` and `min_carried` with each list request and,
+  once a response lists `filters_applied`, reads only what the server returns;
+  `search_text` uses `fact_any`. Against an older server nothing changes.
+- Fix: a code that mixes letters and digits ("zq91", "AB-1204X", "ab_12") was
+  no word of the question, so `recall("zq91")` ranked everything by pressure.
+  It is now a cue word in tags, text and ranking, and the note naming it comes
+  first. "Q3", "v2", "H1", dates and measures such as "50km" are not codes.
+- Fix: `recall` dropped a note that says the asked word when its tags inferred
+  another domain, such as "violin" in a note tagged `stock`. A word in the text
+  or tags now keeps it in; a note that shares no word is still dropped.
 - Fix: `heal` merged different facts, such as two people's appointments, and
   dropped a deadline. It now leaves a pair with different dates or entities
   alone (counted in `skipped`), and a merge keeps the deadline, event date,

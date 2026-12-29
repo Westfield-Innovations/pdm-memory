@@ -32,6 +32,7 @@ from pdm_memory.storage.base import (
     StoreSnapshot,
     UpdateBatchResult,
 )
+from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_POSTGRES,
@@ -87,6 +88,16 @@ ON CONFLICT (domain, "user") DO NOTHING
 """
 
 
+_KEY_INDEX = "idx_pdm_user_idempotency"
+_KEY_TAKEN = object()  # marks a row of a batch that a taken idempotency key kept out
+
+
+def _key_taken(exc: Exception) -> bool:
+    """Whether *exc* is the unique index on user and idempotency key."""
+    diag = getattr(exc, "diag", None)
+    return getattr(diag, "constraint_name", None) == _KEY_INDEX
+
+
 class PostgresDriver(SyncStateMixin, BaseStorage):
     _SYNC_PLACEHOLDER = "%s"
     _SYNC_USER_COLUMN = '"user"'
@@ -115,6 +126,7 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
         self._psycopg = psycopg
         self._dict_row = dict_row
         conn = self._conn()
+        self._lock_setup(conn)
         for statement in SCHEMA_POSTGRES.split(";"):
             stmt = statement.strip()
             if stmt:
@@ -140,6 +152,48 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
             if depth == 0:
                 conn.rollback()
             raise
+
+    @staticmethod
+    def _lock_setup(conn: Any) -> None:
+        """
+        Let one opener at a time change the tables, until its transaction ends.
+
+        Two at once deadlock, or both create the same table. ``DO`` and not
+        ``SELECT``: ``_end_reads`` commits after a lone SELECT, which would
+        release the lock at once.
+        """
+        conn.execute("DO $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('pdm_memory_setup')); END $$")
+
+    _MAX_FACT_LOCKS = 256
+
+    @contextmanager
+    def fact_lock(self, user: str, fact_hashes: Sequence[str]) -> Generator[None]:
+        """
+        A transaction that holds an advisory lock per user and fact until it ends.
+
+        It must run inside ``transaction()``: a lone SELECT is committed by
+        ``_end_reads``, which would release the lock at once. Keys are taken in
+        order so two batches cannot wait on each other. A very large batch locks
+        a fixed set of buckets instead of one key per fact, to spare the lock table.
+        """
+        names = sorted(set(fact_hashes))
+        if len(names) > self._MAX_FACT_LOCKS:
+            names = sorted({f"bucket-{int(name[:8], 16) % self._MAX_FACT_LOCKS}" for name in names})
+        keys = sorted(
+            {
+                int.from_bytes(
+                    hashlib.blake2b(f"{user}\0{name}".encode(), digest_size=8).digest(),
+                    "big",
+                    signed=True,
+                )
+                for name in names
+            }
+        )
+        with self.transaction():
+            conn = self._conn()
+            for key in keys:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+            yield
 
     @contextmanager
     def read_snapshot(self) -> Generator[StoreSnapshot]:
@@ -268,7 +322,18 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
 
     def save(self, sig: SignatureRecord) -> str:
         with self._saving() as conn:
-            cur = conn.execute(_INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw))
+            try:
+                # A savepoint, so a taken key leaves the caller's transaction usable.
+                with self._savepoint(conn):
+                    cur = conn.execute(
+                        _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
+                    )
+            except self._psycopg.errors.UniqueViolation as exc:
+                if _key_taken(exc):
+                    raise IdempotencyKeyTaken(
+                        f"unique idempotency key already used: {sig.idempotency_key}"
+                    ) from exc
+                raise
             row = cur.fetchone() if hasattr(cur, "fetchone") else None
             if not row and hasattr(cur, "rowcount") and cur.rowcount == 0:
                 raise ValueError(f"Signature record with id '{sig.id}' already exists")
@@ -307,27 +372,39 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
                     for _, sig in chunk
                 ]
 
-                cur = conn.cursor()
-                cur.executemany(_INSERT_SIGNATURE_SQL, params, returning=True)
-
-                rows: list[Any] = []
-                while True:
-                    row = cur.fetchone()
-                    rows.append(row)
-                    if not cur.nextset():
-                        break
+                try:
+                    with self._savepoint(conn):  # a taken key undoes only this chunk
+                        cur = conn.cursor()
+                        cur.executemany(_INSERT_SIGNATURE_SQL, params, returning=True)
+                        rows: list[Any] = []
+                        while True:
+                            row = cur.fetchone()
+                            rows.append(row)
+                            if not cur.nextset():
+                                break
+                except self._psycopg.errors.UniqueViolation as exc:
+                    if not _key_taken(exc):
+                        raise
+                    rows = [self._insert_alone(conn, one) for one in params]
+                    for (index, _), row in zip(chunk, rows):
+                        if row is _KEY_TAKEN:
+                            results[index] = SaveBatchResult(
+                                index=index, id=None, error=IDEMPOTENCY_KEY_TAKEN
+                            )
 
                 write_tags(
                     conn,
                     [
                         (sig.user, sig.id, sig.intent_tags)
                         for (_, sig), row in zip(chunk, rows)
-                        if row is not None
+                        if row is not None and row is not _KEY_TAKEN
                     ],
                     dialect="postgres",
                 )
                 drawer_rows: list[tuple[str, str, str]] = []
                 for (index, sig), row in zip(chunk, rows):
+                    if row is _KEY_TAKEN:
+                        continue
                     if row is not None:
                         drawer_key = (sig.drawer_domain, sig.user)
                         if drawer_key not in seen_drawers:
@@ -343,6 +420,34 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
                     conn.cursor().executemany(_INSERT_DRAWER_SQL, drawer_rows)
 
         return results
+
+    @contextmanager
+    def _savepoint(self, conn: Any) -> Generator[None]:
+        """
+        Undo only this block when it fails, and leave the transaction around it usable.
+
+        Not ``conn.transaction()``: outside a transaction that one commits at its
+        end, which would save a half-finished write.
+        """
+        name = f"pdm_{uuid.uuid4().hex}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            with suppress(Exception):  # a lost connection has nothing to undo
+                conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+            raise
+        conn.execute(f"RELEASE SAVEPOINT {name}")
+
+    def _insert_alone(self, conn: Any, params: Any) -> Any:
+        """Insert one row of a batch in its own savepoint; ``_KEY_TAKEN`` if its key is used."""
+        try:
+            with self._savepoint(conn):
+                return conn.execute(_INSERT_SIGNATURE_SQL, params).fetchone()
+        except self._psycopg.errors.UniqueViolation as exc:
+            if not _key_taken(exc):
+                raise
+            return _KEY_TAKEN
 
     def get(self, memory_id: str, user: str = "default") -> SignatureRecord | None:
         row = self._conn().execute(
@@ -631,9 +736,12 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
             params.append(drawer)
         tags = tag_words(tag_any)[:32]
         if tags:
+            # An array, not IN (subquery): the planner then reads the tag rows once
+            # whatever its statistics say. Right after a bulk import, with none, the
+            # subquery became a nested loop that took seconds.
             where.append(
-                'id IN (SELECT pressure_id FROM pdm_tags WHERE "user" = %s '
-                "AND word = ANY(%s))"
+                'id = ANY(ARRAY(SELECT pressure_id FROM pdm_tags WHERE "user" = %s '
+                "AND word = ANY(%s)))"
             )
             params.extend([user, tags])
         patterns = like_patterns(fact_any)

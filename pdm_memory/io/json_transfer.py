@@ -306,6 +306,7 @@ def import_signatures_json(
     skipped = 0
     errors = 0
     too_long: list[int] = []
+    id_taken: list[int] = []
     positions: Sequence[int] = range(len(raw_items))
     if fmt == "memories":
         items, positions, skipped, errors = _website_items(raw_items)
@@ -351,7 +352,10 @@ def import_signatures_json(
                 active = rec.id in pending_ids or storage.get(rec.id, user=user) is not None
                 if not active and id_in_use is not None and id_in_use(rec.id):
                     # Held by a forgotten memory or another user: the save would fail.
+                    # Ids are unique in the whole store, so the row is refused, never
+                    # moved or overwritten; only its position is reported.
                     errors += 1
+                    id_taken.append(position)
                     continue
 
                 if skip_duplicates:
@@ -391,6 +395,14 @@ def import_signatures_json(
     }
     if too_long:
         result["too_long"] = too_long
+    if id_taken:
+        result["id_taken"] = id_taken
+        result["reason"] = (
+            f"{len(id_taken)} rows kept out: their ids are already held in this store, "
+            "by another user's memory or a forgotten one. Ids are unique in a store, "
+            "so nothing was overwritten or moved. Import into a store of its own, "
+            "or save the texts again to get new ids."
+        )
     if fmt == "memories":
         result["not_carried"] = list(WEBSITE_NOT_CARRIED)
     return result

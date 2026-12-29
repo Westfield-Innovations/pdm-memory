@@ -52,3 +52,11 @@ class CloudConflictError(CloudStorageError):
         super().__init__(message, status_code=status_code, path=path)
         self.error_code = error_code
         self.detail = detail
+
+
+#: ``SaveBatchResult.error`` of a row whose idempotency key a live memory already has.
+IDEMPOTENCY_KEY_TAKEN = "Idempotency key already used"
+
+
+class IdempotencyKeyTaken(Exception):
+    """A live memory of this user already holds the idempotency key being saved."""
