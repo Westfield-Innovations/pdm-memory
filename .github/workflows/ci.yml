@@ -8,6 +8,11 @@ on:
   release:
     types: [published]
 
+# A new commit on a pull request stops its older run. Pushes and releases always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: Test Python ${{ matrix.python-version }}
@@ -18,6 +23,18 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
+        # Coverage more than doubles the time of the slowest tests, so only 3.11, which
+        # uploads the report, measures it. The two large-store tests run only on 3.12.
+        include:
+          - python-version: "3.10"
+            pytest-args: >-
+              --deselect tests/test_backup_acceptance.py::test_100_001_records_restore_completely
+              --deselect tests/test_backup_acceptance.py::test_memory_use_does_not_grow_with_the_store
+          - python-version: "3.11"
+            pytest-args: >-
+              --cov=pdm_memory --cov-report=term-missing
+              --deselect tests/test_backup_acceptance.py::test_100_001_records_restore_completely
+              --deselect tests/test_backup_acceptance.py::test_memory_use_does_not_grow_with_the_store
 
     # Everything Postgres-shaped in this package — the plpgsql trigger bodies,
     # ON CONFLICT without a conflict target, psycopg's rowcount, the quoting of
@@ -61,7 +78,7 @@ jobs:
           mypy
 
       - name: Run tests
-        run: pytest tests/ -v --tb=short --cov=pdm_memory --cov-report=term-missing
+        run: pytest tests/ -v --tb=short ${{ matrix.pytest-args }}
 
       - name: Ledgers on Postgres
         env:
