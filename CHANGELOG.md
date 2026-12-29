@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: in Postgres, `recall` right after a bulk import took seconds (2.4 s at
+  10,000 rows, 20 s at 50,000) until the server had refreshed its statistics.
+  The tag filter is now written so its plan does not depend on them.
 - Fix: callers saving with one `idempotency_key` at the same moment got a raw
   `UniqueViolation` or `IntegrityError`. `save` now gives every caller the
   existing id, as a later repeat did; `save_many` counts the row as skipped

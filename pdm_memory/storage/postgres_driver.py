@@ -724,9 +724,12 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
             params.append(drawer)
         tags = tag_words(tag_any)[:32]
         if tags:
+            # An array, not IN (subquery): the planner then reads the tag rows once
+            # whatever its statistics say. Right after a bulk import, with none, the
+            # subquery became a nested loop that took seconds.
             where.append(
-                'id IN (SELECT pressure_id FROM pdm_tags WHERE "user" = %s '
-                "AND word = ANY(%s))"
+                'id = ANY(ARRAY(SELECT pressure_id FROM pdm_tags WHERE "user" = %s '
+                "AND word = ANY(%s)))"
             )
             params.extend([user, tags])
         patterns = like_patterns(fact_any)
