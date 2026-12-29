@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `Memory.ingest` slept 0.2 s between batches of 50 rows even without a
+  model client, which was 94% of its time. `BatchProcessor` now pauses by
+  default only when the ingester calls a model; a `delay_seconds` you set is
+  always kept.
 - Fix: in Postgres, `recall` right after a bulk import took seconds (2.4 s at
   10,000 rows, 20 s at 50,000) until the server had refreshed its statistics.
   The tag filter is now written so its plan does not depend on them.

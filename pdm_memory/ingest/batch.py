@@ -33,20 +33,24 @@ class BatchProcessor:
 
     Args:
         batch_size:       Number of records per batch (default 50).
-        delay_seconds:    Pause between batches in seconds (default 0.2).
+        delay_seconds:    Pause between batches in seconds. Unset: 0.2 when the
+                          ingester calls a model (its rate limit), none otherwise.
+                          A value you set is always used.
         max_retries:      Retries per batch on transient errors (default 3).
         retry_delay:      Wait before retry, doubles each attempt (default 1.0s).
     """
 
+    MODEL_PAUSE = 0.2
+
     def __init__(
         self,
         batch_size: int = 50,
-        delay_seconds: float = 0.2,
+        delay_seconds: float | None = None,
         max_retries: int = 3,
         retry_delay: float = 1.0,
     ) -> None:
         self.batch_size = max(1, batch_size)
-        self.delay_seconds = max(0.0, delay_seconds)
+        self.delay_seconds = None if delay_seconds is None else max(0.0, delay_seconds)
         self.max_retries = max(0, max_retries)
         self.retry_delay = max(0.0, retry_delay)
 
@@ -77,6 +81,10 @@ class BatchProcessor:
 
         logger.info("[PDM-Batch] Starting: %d records, batch_size=%d", total, self.batch_size)
 
+        pause = self.delay_seconds
+        if pause is None:
+            pause = self.MODEL_PAUSE if getattr(ingester, "_llm_client", None) else 0.0
+
         for i in range(0, total, self.batch_size):
             batch = rows[i : i + self.batch_size]
             batch_counts = self._process_batch(batch, ingester)
@@ -98,8 +106,8 @@ class BatchProcessor:
             )
 
             # Rate-limit between batches (not after the last one)
-            if i + self.batch_size < total and self.delay_seconds > 0:
-                time.sleep(self.delay_seconds)
+            if i + self.batch_size < total and pause > 0:
+                time.sleep(pause)
 
         logger.info(
             "[PDM-Batch] Done: saved=%d skipped=%d errors=%d",
