@@ -48,7 +48,14 @@ class FakeCloud:
                     self.send_response(404)
                     self.end_headers()
                     return
-                body = json.dumps(owner.answer(parse_qs(url.query))).encode()
+                query = parse_qs(url.query)
+                words = [*query.get("tag_any", []), *query.get("fact_any", [])]
+                if len(self.requestline) > 4094 or any(len(word) > 128 for word in words):
+                    self.send_response(400)  # the web server's and the API's own limits
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps(owner.answer(query)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))

@@ -24,6 +24,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlencode
 
 from pdm_memory.auth.jwt_handler import JWTAuth
 from pdm_memory.core.math import MEMORY_SHAPE_KEY
@@ -47,6 +48,9 @@ _API_BATCH_MAX = 100
 _API_PAGE_MAX = 200
 # Most values of one filter a request carries; the SQL stores read as many.
 _FILTER_VALUES_MAX = 32
+# The server refuses a longer word, and web servers a request line over about 4 KB.
+_FILTER_WORD_MAX = 128
+_FILTER_BYTES_MAX = 3_000
 _API_DECAY_RATE_MIN = 0.01
 _API_DECAY_RATE_MAX = 0.5
 _API_URGENCY_MIN = 1.0
@@ -587,12 +591,24 @@ class CloudDriver(BaseStorage):
             if value
         }
 
+        # A filter that does not fit the address is left out and applied here only.
+        filters: dict = {}
+        room = _FILTER_BYTES_MAX
+        for name, values in (("tag_any", tag_list), ("fact_any", words)):
+            size = len(urlencode({name: values}, doseq=True))
+            if values and size <= room and max(map(len, values)) <= _FILTER_WORD_MAX:
+                filters[name] = values
+                room -= size
+        if min_carried > 0:
+            filters["min_carried"] = min_carried
+        sent = set(filters)
+
         records: builtins.list[SignatureRecord] = []
         next_cursor = cursor_id
         path = "/api/v1/pdm/signatures"
 
         while True:
-            exact = bool(self._server_filters) and not asked & self._refused
+            exact = bool(self._server_filters) and asked == sent and not asked & self._refused
             need = limit if exact or not asked else min(max(limit * 5, limit), 2_000)
             if len(records) >= need:
                 break
@@ -604,12 +620,7 @@ class CloudDriver(BaseStorage):
                 params["cursor_id"] = next_cursor
             if include_deleted:
                 params["include_deleted"] = "true"
-            if tag_list:
-                params["tag_any"] = tag_list
-            if words:
-                params["fact_any"] = words
-            if min_carried > 0:
-                params["min_carried"] = min_carried
+            params.update(filters)
 
             resp = self._get(path, params=params)
             data = resp.json()
@@ -624,7 +635,7 @@ class CloudDriver(BaseStorage):
                     "List response missing 'signatures' list",
                     path=path,
                 )
-            self._learn_filters(data, asked)
+            self._learn_filters(data, sent)
 
             page_records = [
                 self._payload_to_record(item)

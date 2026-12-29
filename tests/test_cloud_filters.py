@@ -141,3 +141,23 @@ def test_a_server_that_filters_is_asked_for_less():
         cloud.close()
     assert served[1][0] < served[0][0] / 2
     assert served[1][1] < served[0][1] / 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        " ".join(f"надзвичайнодовгеслово{chr(1072 + number)}" for number in range(30)),
+        "x" * 200,
+    ],
+    ids=["many long words", "one very long word"],
+)
+def test_a_question_too_long_for_the_address_is_still_answered(shared, extra):
+    memory = Memory(storage=shared.driver(), user="default")
+    hits = memory.recall(f"violin {extra}", k=3)
+    assert "violin" in hits[0].text
+
+
+def test_a_filter_left_out_for_length_is_applied_here(shared):
+    words = ["violin", *(f"надзвичайнодовгеслово{chr(1072 + number)}" for number in range(30))]
+    rows = shared.driver().list(user="default", limit=5, tag_any=["yard"], fact_any=words)
+    assert ["violin" in row.compressed_fact for row in rows] == [True]
