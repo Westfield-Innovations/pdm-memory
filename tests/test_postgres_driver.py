@@ -279,8 +279,8 @@ class TestPostgresDriverUpdateBatch:
         first_sql, first_rows = conn.executemany_calls[0]
         second_sql, second_rows = conn.executemany_calls[1]
 
-        assert 'UPDATE pdm_signatures SET p_magnitude = %s, retrieval_count = %s WHERE id = %s AND "user" = %s RETURNING id' == first_sql
-        assert first_rows == [
+        assert 'UPDATE pdm_signatures SET p_magnitude = %s, retrieval_count = %s, updated_at = %s WHERE id = %s AND "user" = %s RETURNING id' == first_sql
+        assert [(*row[:2], *row[3:]) for row in first_rows] == [
             (80.0, 4, "sig-1", "alice"),
             (55.0, 9, "sig-2", "alice"),
         ]

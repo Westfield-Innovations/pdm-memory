@@ -13,8 +13,8 @@ Scenario
       drawer=stewardship, P=100
 
   Sensor Torsion (NO manual cluster_id)
-      Sensor A reports pressure 0.85
-      Sensor B reports pressure 0.70
+      The drilling report puts Sensor A at 0.85
+      Field telemetry puts the same Sensor A at 0.70
       Auto-Discovery clusters them by semantic resonance > 0.85
 
   Gate
@@ -85,7 +85,7 @@ def main() -> int:
 
         section("2. Conflicting sensor reports — NO cluster_id")
         print(
-            "  Sensor A / Sensor B share topic tags but carry no cluster_id.\n"
+            "  Two reports of Sensor A share topic tags but carry no cluster_id.\n"
             "  Auto-Discovery must still group them (resonance > 0.85)."
         )
         id_a = mem.save(
@@ -93,19 +93,19 @@ def main() -> int:
             tags=["sensor", "pressure", "drilling", "wellhead", "reading"],
             drawer="drilling_reports",
             p_magnitude=88.0,
-            source="sensor_a",
+            source="drilling_report",
             dedupe=False,
         )
         id_b = mem.save(
-            "Sensor B wellhead pressure reading is 0.70",
+            "Sensor A wellhead pressure reading is 0.70",
             tags=["sensor", "pressure", "drilling", "wellhead", "reading"],
             drawer="field_telemetry",  # different drawer — no shared coarse bucket
             p_magnitude=70.0,
-            source="sensor_b",
+            source="field_telemetry",
             dedupe=False,
         )
-        print(f"  Sensor A id={id_a[:8]}…  pressure=0.85  drawer=drilling_reports")
-        print(f"  Sensor B id={id_b[:8]}…  pressure=0.70  drawer=field_telemetry")
+        print(f"  Report 1 id={id_a[:8]}…  pressure=0.85  drawer=drilling_reports")
+        print(f"  Report 2 id={id_b[:8]}…  pressure=0.70  drawer=field_telemetry")
         print("  metadata.cluster_id = (absent on both)")
 
         section("3. detect_torsion() — Auto-Discovery without cluster_id")

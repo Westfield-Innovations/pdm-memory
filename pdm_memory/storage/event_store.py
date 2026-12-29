@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from pdm_memory.core.signature import SignatureRecord
@@ -818,6 +818,24 @@ class EventStoreMixin:
 
         self._commit_if_idle(self._conn())
         return claimed
+
+    def provenance_of(
+        self, ids: Sequence[str], user: str = "default"
+    ) -> dict[str, tuple[str | None, str | None]]:
+        """``{signature id: (event, entity)}`` for those of *ids* that carry either."""
+        found: dict[str, tuple[str | None, str | None]] = {}
+        ids = list(dict.fromkeys(ids))
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            marks = ", ".join("?" * len(chunk))
+            for row in self._run(
+                "SELECT id, source_event_id, primary_entity_id FROM pdm_signatures "
+                f"WHERE {{user}} = ? AND id IN ({marks}) "
+                "AND (source_event_id IS NOT NULL OR primary_entity_id IS NOT NULL)",
+                (user, *chunk),
+            ).fetchall():
+                found[row["id"]] = (row["source_event_id"], row["primary_entity_id"])
+        return found
 
     def iter_linked_signatures(
         self, user: str = "default", batch: int = 500

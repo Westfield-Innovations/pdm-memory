@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,6 +18,8 @@ from pdm_memory.core.math import DEFAULT_MIN_P, weight_of
 from pdm_memory.core.signature import LinkRow, SignatureRecord
 
 logger = logging.getLogger(__name__)
+
+_HASH_MARKER = re.compile(r"\[HASH:[0-9a-f]{64}\]\Z")
 
 UPDATABLE_COLUMNS: frozenset[str] = frozenset(
     {
@@ -52,6 +55,24 @@ UPDATABLE_COLUMNS: frozenset[str] = frozenset(
         "verdict",
         "event_time",
         "report_time",
+        "updated_at",
+    }
+)
+
+# What a sync carries. A write to any of these is an edit, and stamps ``updated_at``. Use, verdict
+# counts and claims are not: they must not make a stale text look newer.
+_EDITED_COLUMNS: frozenset[str] = frozenset(
+    {
+        "compressed_fact",
+        "p_magnitude",
+        "t_persistence",
+        "phase_privilege",
+        "intent_tags",
+        "t_deadline",
+        "t_event_at",
+        "urgency_rate",
+        "metadata",
+        "is_deleted",
     }
 )
 
@@ -75,6 +96,9 @@ CARRIED_SQL: str = (
     "(p_magnitude * (validation_prediction_correct + 1.0)"
     " / (validation_prediction_total + 2.0))"
 )
+
+
+_CURSOR_PREFIX = "after:"
 
 
 def carried_of(rec: SignatureRecord) -> float:
@@ -282,6 +306,9 @@ def apply_sqlite_migrations(conn: Any) -> None:
     for name, ddl in CLAIM_COLUMNS:
         if name not in cols:
             conn.execute(f"ALTER TABLE pdm_signatures ADD COLUMN {name} {ddl}")
+    if "updated_at" not in cols:
+        conn.execute("ALTER TABLE pdm_signatures ADD COLUMN updated_at TEXT")
+    create_sync_table(conn, user_col="user")
     _create_claim_tables(conn, user_col="user")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_pdm_user_active_pressure "
@@ -332,6 +359,8 @@ def apply_postgres_migrations(conn: Any) -> None:
     for name, ddl in CLAIM_COLUMNS:
         ddl = ddl.replace("REAL", "DOUBLE PRECISION")
         conn.execute(f"ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS {name} {ddl}")
+    conn.execute("ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS updated_at TEXT")
+    create_sync_table(conn, user_col='"user"')
     _create_claim_tables(conn, user_col='"user"')
     conn.execute(
         "ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS "
@@ -455,6 +484,16 @@ def restore_silent(conn: Any, *, dialect: str) -> tuple[int, int]:
     return len(quiet), kept
 
 
+def create_sync_table(conn: Any, *, user_col: str) -> None:
+    """What the last sync with each remote left behind (:mod:`.sync_state`)."""
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS pdm_sync_state ({user_col} TEXT NOT NULL, "
+        "remote TEXT NOT NULL, local_id TEXT NOT NULL, remote_id TEXT NOT NULL, "
+        "local_hash TEXT NOT NULL, remote_hash TEXT NOT NULL, synced_at TEXT NOT NULL, "
+        f"PRIMARY KEY ({user_col}, remote, local_id))"
+    )
+
+
 def _create_claim_tables(conn: Any, *, user_col: str) -> None:
     """Open claims by due, and the caller's coverage gaps (PDM v1.9 change 4)."""
     conn.execute(
@@ -486,9 +525,32 @@ def encode_compressed_fact(text: str, *, store_raw: bool) -> tuple[str, str]:
     return stored_text, text_hash
 
 
+def is_hash_marker(text: str | None) -> bool:
+    """True for what a ``store_raw=False`` store keeps in place of a text."""
+    return bool(_HASH_MARKER.match(text or ""))
+
+
 def hash_fact_text(text: str) -> str:
     """SHA-256 of normalized fact text (used for dedupe)."""
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def text_hits_sql(words: Sequence[str], *, dialect: str) -> tuple[str, list[str]]:
+    """SQL counting how many of *words* a fact's text holds, and its parameters.
+
+    Neither store folds the case of every script, so each word is also looked
+    for as it opens a sentence and in capitals.
+    """
+    find, ph = ("instr", "?") if dialect == "sqlite" else ("strpos", "%s")
+    parts: list[str] = []
+    params: list[str] = []
+    for word in words:
+        forms = list(dict.fromkeys((word, word.capitalize(), word.upper())))
+        tests = [f"{find}(lower(compressed_fact), {ph}) > 0"]
+        tests += [f"{find}(compressed_fact, {ph}) > 0"] * len(forms)
+        parts.append(f"(CASE WHEN {' OR '.join(tests)} THEN 1 ELSE 0 END)")
+        params += [word, *forms]
+    return " + ".join(parts), params
 
 
 def prepare_update_fields(fields: dict) -> dict:
@@ -515,11 +577,41 @@ def prepare_update_fields(fields: dict) -> dict:
             "due",
             "event_time",
             "report_time",
+            "updated_at",
         ) and isinstance(value, datetime):
             prepared[col] = value.isoformat()
         else:
             prepared[col] = value
+    if "updated_at" not in prepared and _EDITED_COLUMNS & prepared.keys():
+        prepared["updated_at"] = datetime.now(tz=timezone.utc).isoformat()
     return prepared
+
+
+def cursor_after(rec: SignatureRecord) -> str:
+    """The ``list`` cursor of the page after *rec*: its place in the order, not only its id."""
+    return f"{_CURSOR_PREFIX}{float(rec.p_magnitude)!r}:{rec.id}"
+
+
+def cursor_place(cursor: str, find: Callable[[str], Any]) -> tuple[float, str]:
+    """``(p_magnitude, id)`` that a page starts after.
+
+    A cursor may also be the bare id of a row still stored, which *find* looks
+    up. A cursor without a place is refused: ignoring it would start over.
+    """
+    if cursor.startswith(_CURSOR_PREFIX):
+        pressure, _, memory_id = cursor[len(_CURSOR_PREFIX):].partition(":")
+        try:
+            if memory_id:
+                return float(pressure), memory_id
+        except ValueError:
+            pass
+        raise ValueError("Not a cursor this store wrote.")
+    row = find(cursor)
+    if row is None:
+        raise ValueError(
+            "The memory this cursor names is gone; pass next_cursor_id of the last page instead."
+        )
+    return float(row["p_magnitude"]), cursor
 
 
 def tag_words(tags: Any) -> list[str]:
@@ -628,6 +720,7 @@ def signature_insert_row(sig: SignatureRecord, *, store_raw: bool) -> tuple[Any,
         getattr(sig, "idempotency_key", None),
         sig.validation_status,
         *claim_insert_values(sig),
+        sig.updated_at.isoformat() if sig.updated_at else None,
     )
 
 
@@ -694,4 +787,5 @@ def mapping_to_record(row: Mapping[str, Any]) -> SignatureRecord:
         verdict=col("verdict") or "",
         event_time=parse_dt(col("event_time")),
         report_time=parse_dt(col("report_time")),
+        updated_at=parse_dt(col("updated_at")),
     )

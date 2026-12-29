@@ -15,12 +15,13 @@ Usage:
 from __future__ import annotations
 
 import builtins
+import hashlib
 import logging
 import threading
 import uuid
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from pdm_memory.core.signature import DrawerInfo, LinkRow, SignatureRecord
@@ -35,6 +36,8 @@ from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_POSTGRES,
     apply_postgres_migrations,
+    cursor_after,
+    cursor_place,
     increment_set_clause,
     like_patterns,
     link_insert_row,
@@ -44,8 +47,10 @@ from pdm_memory.storage.schema import (
     prepare_update_fields,
     signature_insert_row,
     tag_words,
+    text_hits_sql,
     write_tags,
 )
+from pdm_memory.storage.sync_state import SyncStateMixin
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +63,8 @@ INSERT INTO pdm_signatures (
     validation_prediction_total, validation_prediction_correct,
     decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
     is_deleted, idempotency_key, validation_status,
-    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
+    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time,
+    updated_at
 ) VALUES (
     %s, %s, %s, %s, %s,
     %s, %s, %s, %s,
@@ -67,7 +73,8 @@ INSERT INTO pdm_signatures (
     %s, %s,
     %s, %s, %s, %s, %s,
     %s, %s, %s,
-    %s, %s, %s, %s, %s, %s, %s, %s
+    %s, %s, %s, %s, %s, %s, %s, %s,
+    %s
 )
 ON CONFLICT (id) DO NOTHING
 RETURNING id
@@ -80,7 +87,9 @@ ON CONFLICT (domain, "user") DO NOTHING
 """
 
 
-class PostgresDriver(BaseStorage):
+class PostgresDriver(SyncStateMixin, BaseStorage):
+    _SYNC_PLACEHOLDER = "%s"
+    _SYNC_USER_COLUMN = '"user"'
     _CHUNK_SIZE = 500
     """
     PostgreSQL-backed PDM storage.
@@ -576,9 +585,9 @@ class PostgresDriver(BaseStorage):
     def delete(self, memory_id: str, user: str = "default") -> None:
         with self._saving() as conn:
             conn.execute(
-                'UPDATE pdm_signatures SET is_deleted = 1 WHERE id = %s AND "user" = %s '
-                "AND is_deleted = 0",
-                (memory_id, user),
+                'UPDATE pdm_signatures SET is_deleted = 1, updated_at = %s '
+                'WHERE id = %s AND "user" = %s AND is_deleted = 0',
+                (datetime.now(tz=timezone.utc).isoformat(), memory_id, user),
             )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
@@ -594,6 +603,9 @@ class PostgresDriver(BaseStorage):
             conn.execute(
                 'DELETE FROM pdm_tags WHERE pressure_id = %s AND "user" = %s', (memory_id, user)
             )
+
+    def cursor_after(self, rec: SignatureRecord) -> str:
+        return cursor_after(rec)
 
     def list(
         self,
@@ -629,14 +641,12 @@ class PostgresDriver(BaseStorage):
             where.append("compressed_fact ILIKE ANY(%s)")
             params.append(patterns)
         if cursor_id:
-            cursor = self._conn().execute(
+            pressure, last_id = cursor_place(cursor_id, lambda memory_id: self._conn().execute(
                 'SELECT p_magnitude FROM pdm_signatures WHERE id = %s AND "user" = %s',
-                (cursor_id, user),
-            ).fetchone()
-            if cursor is not None:
-                where.append("(p_magnitude < %s OR (p_magnitude = %s AND id < %s))")
-                p_cursor = float(cursor["p_magnitude"])
-                params.extend([p_cursor, p_cursor, cursor_id])
+                (memory_id, user),
+            ).fetchone())
+            where.append("(p_magnitude < %s OR (p_magnitude = %s AND id < %s))")
+            params.extend([pressure, pressure, last_id])
 
         query = (
             f'SELECT * FROM pdm_signatures WHERE {" AND ".join(where)} '
@@ -645,6 +655,40 @@ class PostgresDriver(BaseStorage):
         params.append(limit)
         rows = self._conn().execute(query, params).fetchall()
         return [mapping_to_record(r) for r in rows]
+
+    def search_text(
+        self,
+        words: Sequence[str],
+        user: str = "default",
+        *,
+        limit: int = 50,
+        min_pressure: float = 0.0,
+        drawer: str | None = None,
+        min_carried: float = 0.0,
+    ) -> builtins.list[SignatureRecord]:
+        if not words:
+            return []
+        hits, params = text_hits_sql(words[:16], dialect="postgres")
+        where = ['"user" = %s', "is_deleted = 0", "p_magnitude >= %s"]
+        scope: list[Any] = [user, min_pressure]
+        if min_carried > 0:
+            where.append(f"{CARRIED_SQL} >= %s")
+            scope.append(min_carried)
+        if drawer:
+            where.append("drawer_domain = %s")
+            scope.append(drawer)
+        rows = self._conn().execute(
+            f"SELECT * FROM (SELECT *, {hits} AS text_hits FROM pdm_signatures "
+            f"WHERE {' AND '.join(where)}) AS found WHERE text_hits > 0 "
+            "ORDER BY text_hits DESC, p_magnitude DESC, id DESC LIMIT %s",
+            [*params, *scope, limit],
+        )
+        return [mapping_to_record(r) for r in rows.fetchall()]
+
+    @property
+    def sync_key(self) -> str:
+        # The DSN may hold a password, so only its hash is kept.
+        return f"postgres:{hashlib.sha256(self.dsn.encode()).hexdigest()}"
 
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         if not rows:

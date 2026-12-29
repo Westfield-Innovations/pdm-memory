@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 from pdm_memory.storage.event_hash import normalize_instant
 from pdm_memory.storage.events import utc_now
-from pdm_memory.storage.schema import like_patterns, mapping_to_record, tag_words
+from pdm_memory.storage.schema import cursor_place, like_patterns, mapping_to_record, tag_words
 from pdm_memory.storage.fields import (
     DISCOUNTED_STATES,
     LIVE_STATES,
@@ -421,14 +421,12 @@ class FieldStore:
             where.append(f"({either})")
             params.extend(patterns)
         if cursor_id:
-            cursor = self._run(
+            pressure, last_id = cursor_place(cursor_id, lambda memory_id: self._run(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND {user} = ?",
-                (cursor_id, user),
-            ).fetchone()
-            if cursor is not None:
-                p_cursor = float(cursor["p_magnitude"])
-                where.append("(s.p_magnitude < ? OR (s.p_magnitude = ? AND s.id < ?))")
-                params.extend([p_cursor, p_cursor, cursor_id])
+                (memory_id, user),
+            ).fetchone())
+            where.append("(s.p_magnitude < ? OR (s.p_magnitude = ? AND s.id < ?))")
+            params.extend([pressure, pressure, last_id])
         where.append(
             "(EXISTS (SELECT 1 FROM pdm_signature_field_memberships m "
             "WHERE m.{user} = s.{user} AND m.signature_id = s.id "

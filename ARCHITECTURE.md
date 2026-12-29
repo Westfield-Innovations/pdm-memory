@@ -62,7 +62,7 @@ Below is a high-level diagram of how the PDM SDK components interact:
 4. **`pdm_memory.storage.cloud_driver.CloudDriver`:** An HTTP driver for the **AZUS Companion API** (`https://api.azus.ai` by default). It covers the same `BaseStorage` contract as SQLite/Postgres: single-row `ingest` / get / patch, soft delete (`is_deleted`) and hard `DELETE`, keyset list (`GET /pdm/signatures`), batch create/get/update (chunks of 100), lookup by `idempotency_key` and by content hash (`by-hash`), and `ping`. JWT with automatic refresh on 401. Batch routes fail fast (there is no silent sequential fallback), and unsupported PATCH fields (e.g. a client-side `effective_spike`) are dropped before the request.
 5. **`pdm_memory.core.retrieval.RetrievalEngine`:** The implementation of the **TAS (Threshold-Adjustment Search)** algorithm. It works purely in memory on arrays of `SignatureRecord` objects, which makes it independent of any particular database.
 6. **`pdm_memory.core.math`:** A set of pure math functions (with no dependency on Django, SQLAlchemy or Celery) that compute decay, the validation coefficient, pressure and temporal geometry.
-7. **`pdm_memory.sync.MemorySync`:** A utility for two-way synchronization between the local SQLite database and AZUS Cloud, with automatic conflict resolution based on pressure.
+7. **`pdm_memory.sync.MemorySync`:** A utility for two-way synchronization between the local SQLite database and AZUS Cloud, with automatic conflict resolution by the time of the change.
 8. **`pdm_memory.ingest`:** A module for batch loading of data from CSV or lists of dictionaries, with optional automatic fact compression and tag generation by language models.
 9. **`pdm_memory.consequence.ConsequenceLedger`:** A ledger of consequences that follows the AZUS Consequence and Learning Specification V1. An expectation is recorded before the action, observations arrive separately, `evaluate` gives MATCH / MISS / UNRESOLVED / CONFLICT for each criterion, and learning comes out only as a proposal with receipts from the owner's controller. It is a separate SQLite file with an append-only, hash-chained history, as in `GuardedEffects`; it writes nothing to the PDM store and does not call `reinforce` / `penalize`. A horizon can wait for an event (`EventCondition`); observation proposals weigh the avoided consequence against cost, delay and disturbance on the owner's basis; `significance` shows priority, persistence, reach and permission to interrupt; the owner can revoke an expectation or an applied update. `GuardedEffects`, `ConsequenceLedger` and the goal-loop store also work in Postgres through the shared `pdm_memory/_ledger/db.py`: the same SQL, one writer per ledger type (advisory lock), append-only triggers, durable commit. The third backend is the cloud: `CloudLedgers` sends the same ledger calls to a host (`pdm_memory/cloud_ledgers`), which holds the SQL ledger and the server clock, while `GuardedEffects`, `ConsequenceLedger` and `CloudJobStore` remain thin clients.
 
@@ -119,6 +119,8 @@ An axis orthogonal to `domain`. If `metadata["memory_shape"]` sets a shape, it *
 | `ephemeral` | 2 hours | "user is busy" |
 | `behavioral` | 90 days | "user writes code in Python" |
 | `structural` | $\infty$ (no decay) | "user was born in Kyiv" |
+
+Only `shape`, `metadata` or a tag that names it (`ephemeral`, `temporary`, `behavioral`, `habit`, `structural`) sets the shape. Words in the text do not.
 
 API: `mem.save(..., shape="ephemeral")`, live snapshot `mem.decay_at(memory_id)`, contrary evidence `mem.apply_contrary_evidence(target, evidence)`.
 
@@ -310,6 +312,8 @@ The `pdm_memory.ingest` module is meant for migrating legacy data to the PDM for
 #### Mode 1: Direct import
 Uses heuristic rules to map CSV columns or dictionary keys automatically (for example, renaming `importance` -> `p_magnitude`, `labels` -> `intent_tags`). If no tags are given, they are generated automatically by extracting nouns and meaningful words from the text.
 
+A row whose text is already stored is skipped (`dedupe=False` turns this off). `deadline`, `event_at`, `metadata`, `shape` and `idempotency_key` are kept, and unknown columns are named in a warning. A string without a line break is a file path; a missing file raises `FileNotFoundError`.
+
 #### Mode 2: Signature synthesis with an LLM
 If an LLM client instance (`openai_client` or `anthropic_client`) is passed to the method, the `gpt-4o-mini` or `claude-haiku-5-5` model is called for every row and does the following with a special prompt:
 1.  Compresses the raw text into a fact of up to 500 characters without extra noise.
@@ -323,9 +327,11 @@ If an LLM client instance (`openai_client` or `anthropic_client`) is passed to t
 Keeps the data consistent between the user's local SQLite database and AZUS Cloud.
 
 #### Conflict resolution:
-When identical signatures (with the same UUID) are synchronized, a version conflict arises. **The conflict resolution strategy in PDM:**
-*   The record with the **higher pressure ($p\_magnitude$)** wins. This guarantees that the most important or the freshest version of the fact is kept.
-*   If the pressure is the same, the record created later wins.
+Both sides are read in full, page by page, deleted rows included. The content hash of each record is compared with its hash at the last sync (`pdm_sync_state`): when only one side changed, its change (an edit or a deletion) goes to the other. When both changed:
+*   The **later change** wins (`updated_at` or the deletion time); a known time beats an unknown one.
+*   If time does not decide, a deletion wins, then the higher pressure ($p\_magnitude$).
+
+Uses, verdicts and a change of the drawer alone do not count as edits.
 
 ---
 
@@ -355,6 +361,7 @@ Holds the full information about each memory:
 | `retrieval_count` | INTEGER | Total number of successful retrievals of the memory |
 | `last_retrieved` | TEXT | Date and time of the last use (ISO 8601) |
 | `created_at` | TEXT | Date and time the memory was created (ISO 8601) |
+| `updated_at` | TEXT | Date and time of the last content edit (ISO 8601); `NULL` when there was none |
 | `validation_prediction_total` | INTEGER | Number of attempts to validate the memory |
 | `validation_prediction_correct` | INTEGER | Number of successful validations |
 | `decay_rate` | REAL | Legacy field (0.9 by default); decay does not use it |
@@ -388,6 +395,7 @@ Stores information about the sections/categories of memory:
 
 *   `pdm_tags(user, word, pressure_id)`, PK `(user, word, pressure_id)`. Tags are in lower case and are written together with the row; a query goes through the index and does not scan `intent_tags`.
 *   `pdm_links(user, pressure_id, neighbor_id, kind, status_at_write, v_at_write, written_at)`, PK `(pressure_id, neighbor_id, kind)`, indexed from both sides. `kind`: `support` or `coaccess`.
+*   `pdm_sync_state` — for each record: its pair on the other side and the content hash at the last sync.
 *   `pdm_coverage_gaps(user, source, gap_from, gap_to)` — the intervals when a source did not report.
 
 ---

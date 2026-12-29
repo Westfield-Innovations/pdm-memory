@@ -16,11 +16,13 @@ Usage:
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from typing import Any
 
 from pdm_memory.ingest.auto_signature import SignatureModelError
+from pdm_memory.ingest.ingester import read_csv_rows
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +62,7 @@ class BatchProcessor:
         Args:
             data_source: Any of:
                          - list[dict]
-                         - str (CSV file path or raw CSV content)
+                         - str or Path (CSV file path), str with a line break (CSV content)
                          - list[str] (plain text lines → auto-converted to dicts)
             ingester:    DataIngester instance.
             on_progress: Optional callback(processed: int, total: int).
@@ -147,17 +149,8 @@ class BatchProcessor:
             # Assume list of strings
             return [{"text": str(item)} for item in data_source]
 
-        if isinstance(data_source, str):
-            # Try as CSV file path or CSV content
-            import csv
-            from io import StringIO
-            try:
-                with open(data_source, newline="", encoding="utf-8") as f:
-                    content = f.read()
-            except (FileNotFoundError, OSError):
-                content = data_source  # Treat as raw CSV string
-            reader = csv.DictReader(StringIO(content))
-            return list(reader)
+        if isinstance(data_source, (str, os.PathLike)):
+            return read_csv_rows(data_source)
 
         # Try iterator/generator
         try:

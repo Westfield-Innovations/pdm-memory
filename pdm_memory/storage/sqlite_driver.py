@@ -23,9 +23,8 @@ Usage:
 from __future__ import annotations
 
 import builtins
-import hashlib
-import json
 import logging
+import os
 import sqlite3
 import threading
 from collections.abc import Generator, Iterator, Sequence
@@ -45,7 +44,8 @@ from pdm_memory.storage.schema import (
     CARRIED_SQL,
     SCHEMA_SQLITE,
     apply_sqlite_migrations,
-    claim_insert_values,
+    cursor_after,
+    cursor_place,
     increment_set_clause,
     like_patterns,
     link_insert_row,
@@ -55,14 +55,16 @@ from pdm_memory.storage.schema import (
     prepare_update_fields,
     signature_insert_row,
     tag_words,
+    text_hits_sql,
     write_tags,
 )
+from pdm_memory.storage.sync_state import SyncStateMixin
 
 logger = logging.getLogger(__name__)
 
 
 _INSERT_SIGNATURE_SQL = """
-INSERT OR IGNORE INTO pdm_signatures (
+INSERT INTO pdm_signatures (
     id, user, compressed_fact, compressed_fact_hash, source,
     p_magnitude, t_persistence, phase_privilege, effective_spike,
     intent_tags, question_regime, domain, drawer_domain,
@@ -70,7 +72,8 @@ INSERT OR IGNORE INTO pdm_signatures (
     validation_prediction_total, validation_prediction_correct,
     decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
     is_deleted, idempotency_key, validation_status,
-    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
+    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time,
+    updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
@@ -79,7 +82,8 @@ INSERT OR IGNORE INTO pdm_signatures (
     ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
-    ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?,
+    ?
 )
 """
 
@@ -93,7 +97,8 @@ INSERT INTO pdm_signatures (
     validation_prediction_total, validation_prediction_correct,
     decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
     is_deleted, idempotency_key, validation_status,
-    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
+    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time,
+    updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
@@ -102,7 +107,8 @@ INSERT INTO pdm_signatures (
     ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
-    ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?,
+    ?
 ) ON CONFLICT(id) DO NOTHING
 """
 
@@ -125,7 +131,7 @@ def _parse_dt(s: str | None) -> datetime | None:
         return None
 
 
-class SQLiteDriver(BaseStorage):
+class SQLiteDriver(SyncStateMixin, BaseStorage):
     """
     SQLite-backed PDM storage.  Thread-safe (one connection per thread).
 
@@ -277,62 +283,9 @@ class SQLiteDriver(BaseStorage):
 
     def save(self, sig: SignatureRecord) -> str:
         """Insert a new signature. Returns sig.id."""
-        text = sig.compressed_fact or ""
-        text_hash = hashlib.sha256(text.encode()).hexdigest()
-        stored_text = text if self.store_raw else f"[HASH:{text_hash}]"
-
         with self._saving() as conn:
             conn.execute(
-                """
-                INSERT INTO pdm_signatures (
-                    id, user, compressed_fact, compressed_fact_hash, source,
-                    p_magnitude, t_persistence, phase_privilege, effective_spike,
-                    intent_tags, question_regime, domain, drawer_domain,
-                    retrieval_count, last_retrieved, created_at,
-                    validation_prediction_total, validation_prediction_correct,
-                    decay_rate, t_deadline, t_event_at, urgency_rate, metadata,
-                    is_deleted, idempotency_key, validation_status,
-                    direction, outcome_source, due, watch_window, outcome, verdict, event_time, report_time
-                ) VALUES (
-                    ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?,
-                    ?, ?, ?, ?,
-                    ?, ?, ?,
-                    ?, ?,
-                    ?, ?, ?, ?, ?,
-                    ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?, ?, ?
-                )
-                """,
-                (
-                    sig.id,
-                    sig.user,
-                    stored_text,
-                    text_hash,
-                    sig.source,
-                    sig.p_magnitude,
-                    sig.t_persistence,
-                    sig.phase_privilege,
-                    sig.effective_spike,
-                    json.dumps(sig.intent_tags),
-                    sig.question_regime,
-                    sig.domain,
-                    sig.drawer_domain,
-                    sig.retrieval_count,
-                    sig.last_retrieved.isoformat() if sig.last_retrieved else None,
-                    (sig.created_at or datetime.now(tz=timezone.utc)).isoformat(),
-                    sig.validation_prediction_total,
-                    sig.validation_prediction_correct,
-                    sig.decay_rate,
-                    sig.t_deadline.isoformat() if sig.t_deadline else None,
-                    sig.t_event_at.isoformat() if sig.t_event_at else None,
-                    sig.urgency_rate,
-                    json.dumps(sig.metadata),
-                    1 if sig.is_deleted else 0,
-                    sig.idempotency_key,
-                    sig.validation_status,
-                    *claim_insert_values(sig),
-                ),
+                _INSERT_SIGNATURE_SQL, signature_insert_row(sig, store_raw=self.store_raw)
             )
             write_tags(conn, [(sig.user, sig.id, sig.intent_tags)], dialect="sqlite")
             # Upsert drawer record
@@ -350,17 +303,11 @@ class SQLiteDriver(BaseStorage):
 
         1. **In-batch dedup** — duplicate *id* values within *sigs* itself are
            rejected early (``"Duplicate id in batch"``).
-        2. **Pre-check SELECT** — for each chunk, one ``SELECT id … WHERE id IN
-           (…)`` query discovers ids already present in the DB; those receive
+        2. **INSERT … ON CONFLICT(id) DO NOTHING**, row by row — ids are unique
+           across all users of the database, and only the row count tells whether
+           this row went in. One that did not receives
            ``SaveBatchResult(id=None, error="Duplicate id already exists")``.
-        3. **executemany INSERT … ON CONFLICT(id) DO NOTHING** — true bulk
-           insert for the survivors.  The ``ON CONFLICT`` clause is a silent
-           safety net for any rare race between steps 2 and 3; it prevents
-           ``IntegrityError`` from aborting the whole transaction.
-        4. If ``cur.rowcount`` for a chunk is less than expected (race
-           occurred), a ``WARNING`` is emitted.  Per-row attribution is not
-           possible without ``RETURNING`` per-row support in sqlite3.
-        5. Drawers for inserted sigs are upserted via a single ``executemany``.
+        3. Drawers for inserted sigs are upserted via a single ``executemany``.
         """
         if not sigs:
             return []
@@ -392,50 +339,22 @@ class SQLiteDriver(BaseStorage):
             for chunk_start in range(0, len(pending), chunk_size):
                 chunk = pending[chunk_start : chunk_start + chunk_size]
 
-                chunk_by_user: dict[str, list[tuple[int, SignatureRecord]]] = {}
+                inserted: list[tuple[int, SignatureRecord]] = []
                 for idx, sig in chunk:
-                    chunk_by_user.setdefault(sig.user, []).append((idx, sig))
-
-                existing_ids: set[str] = set()
-                for user, user_items in chunk_by_user.items():
-                    ids_for_user = [sig.id for _, sig in user_items]
-                    existing_ids.update(self._find_existing_ids(conn, user, ids_for_user))
-
-                to_insert: list[tuple[int, SignatureRecord]] = []
-                for idx, sig in chunk:
-                    if sig.id in existing_ids:
-                        results[idx] = SaveBatchResult(
-                            index=idx,
-                            id=None,
-                            error="Duplicate id already exists",
-                        )
+                    row = signature_insert_row(sig, store_raw=self.store_raw)
+                    if conn.execute(_BULK_INSERT_SIGNATURE_SQL, row).rowcount == 1:
+                        inserted.append((idx, sig))
                     else:
-                        to_insert.append((idx, sig))
-
-                if not to_insert:
-                    continue
-
-                insert_rows = [
-                    signature_insert_row(sig, store_raw=self.store_raw)
-                    for _, sig in to_insert
-                ]
-                cur = conn.executemany(_BULK_INSERT_SIGNATURE_SQL, insert_rows)
-
-                if cur.rowcount != len(to_insert):
-                    logger.warning(
-                        "[PDM-SQLite] save_batch chunk inserted %d/%d rows "
-                        "(possible race on ids: %s)",
-                        cur.rowcount,
-                        len(to_insert),
-                        [sig.id for _, sig in to_insert],
-                    )
+                        results[idx] = SaveBatchResult(
+                            index=idx, id=None, error="Duplicate id already exists"
+                        )
 
                 write_tags(
                     conn,
-                    [(sig.user, sig.id, sig.intent_tags) for _, sig in to_insert],
+                    [(sig.user, sig.id, sig.intent_tags) for _, sig in inserted],
                     dialect="sqlite",
                 )
-                for idx, sig in to_insert:
+                for idx, sig in inserted:
                     results[idx] = SaveBatchResult(index=idx, id=sig.id)
                     drawer_key = (sig.drawer_domain, sig.user)
                     seen_drawers.add(drawer_key)
@@ -715,8 +634,9 @@ class SQLiteDriver(BaseStorage):
     def delete(self, memory_id: str, user: str = "default") -> None:
         with self._saving() as conn:
             conn.execute(
-                "UPDATE pdm_signatures SET is_deleted = 1 WHERE id = ? AND user = ? AND is_deleted = 0",
-                (memory_id, user),
+                "UPDATE pdm_signatures SET is_deleted = 1, updated_at = ? "
+                "WHERE id = ? AND user = ? AND is_deleted = 0",
+                (_now_iso(), memory_id, user),
             )
 
     def hard_delete(self, memory_id: str, user: str = "default") -> None:
@@ -730,6 +650,9 @@ class SQLiteDriver(BaseStorage):
                 (user, memory_id, memory_id),
             )
             conn.execute("DELETE FROM pdm_tags WHERE pressure_id = ? AND user = ?", (memory_id, user))
+
+    def cursor_after(self, rec: SignatureRecord) -> str:
+        return cursor_after(rec)
 
     def list(
         self,
@@ -766,14 +689,12 @@ class SQLiteDriver(BaseStorage):
             where.append(f"({either})")
             params.extend(patterns)
         if cursor_id:
-            cursor = self._conn().execute(
+            pressure, last_id = cursor_place(cursor_id, lambda memory_id: self._conn().execute(
                 "SELECT p_magnitude FROM pdm_signatures WHERE id = ? AND user = ?",
-                (cursor_id, user),
-            ).fetchone()
-            if cursor is not None:
-                where.append("(p_magnitude < ? OR (p_magnitude = ? AND id < ?))")
-                p_cursor = float(cursor["p_magnitude"])
-                params.extend([p_cursor, p_cursor, cursor_id])
+                (memory_id, user),
+            ).fetchone())
+            where.append("(p_magnitude < ? OR (p_magnitude = ? AND id < ?))")
+            params.extend([pressure, pressure, last_id])
 
         query = (
             f"SELECT * FROM pdm_signatures WHERE {' AND '.join(where)} "
@@ -782,6 +703,39 @@ class SQLiteDriver(BaseStorage):
         params.append(limit)
         rows = self._conn().execute(query, params).fetchall()
         return [mapping_to_record(r) for r in rows]
+
+    def search_text(
+        self,
+        words: Sequence[str],
+        user: str = "default",
+        *,
+        limit: int = 50,
+        min_pressure: float = 0.0,
+        drawer: str | None = None,
+        min_carried: float = 0.0,
+    ) -> builtins.list[SignatureRecord]:
+        if not words:
+            return []
+        hits, params = text_hits_sql(words[:16], dialect="sqlite")
+        where = ["user = ?", "is_deleted = 0", "p_magnitude >= ?"]
+        scope: list[Any] = [user, min_pressure]
+        if min_carried > 0:
+            where.append(f"{CARRIED_SQL} >= ?")
+            scope.append(min_carried)
+        if drawer:
+            where.append("drawer_domain = ?")
+            scope.append(drawer)
+        rows = self._conn().execute(
+            f"SELECT * FROM (SELECT *, {hits} AS text_hits FROM pdm_signatures "
+            f"WHERE {' AND '.join(where)}) WHERE text_hits > 0 "
+            "ORDER BY text_hits DESC, p_magnitude DESC, id DESC LIMIT ?",
+            [*params, *scope, limit],
+        )
+        return [mapping_to_record(r) for r in rows.fetchall()]
+
+    @property
+    def sync_key(self) -> str:
+        return f"sqlite:{os.path.abspath(self.db_path)}"
 
     def write_links(self, user: str, rows: builtins.list[LinkRow]) -> int:
         if not rows:

@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- Fix: `heal` merged different facts, such as two people's appointments, and
+  dropped a deadline. It now leaves a pair with different dates or entities
+  alone (counted in `skipped`), and a merge keeps the deadline, event date,
+  metadata, claim, verdict counters and links.
+- Fix: `sync` now carries edits and deletions both ways and reads the whole
+  store. On a conflict the later change wins, not the higher pressure.
+  `SyncReport` gains `deleted`. An unknown `direction` raises `ValueError`.
+  The store gains an `updated_at` column and a `pdm_sync_state` table on open.
+- Fix: `recall` missed an exact match when 50 or more memories carried a
+  queried tag. The 50 best matches by text are now read before any other, so
+  neither the tag nor the budget can keep them out.
+- Fix: `save_batch` in SQLite reported success for a row whose id another user
+  of the database already has. It now returns an error for that row.
+- Fix: a changed deadline left the event date `save` had filled in from the old
+  one. The two now move together; an event date of its own stays.
+- Fix: in a cloud store, `update(metadata=...)` erased the claim and the other
+  fields the SDK keeps in metadata. They are now sent back, at the cost of one
+  more read per such update.
+- Fix: paging started over when the row its cursor named had been erased.
+  `next_cursor_id` and the `retrieve` continuation now hold the place in the
+  order, so **in a local store `next_cursor_id` is no longer a plain id**. The id
+  of a stored row still works as a cursor; the id of an erased one raises
+  `ValueError`. A storage driver of your own may override `cursor_after`.
+- Fix: one word, such as "status" or "from", made a memory fade in hours or
+  never. **A memory shape now comes only from `shape=`, metadata or a tag that
+  states it (`ephemeral`, `temporary`, `behavioral`, `habit`, `structural`);
+  otherwise the domain half-life applies.** A shape already stored stays: it is
+  not marked as guessed. Change it with `update(id, shape=...)`.
+- Fix: `Memory.ingest` stored a file again on every run and dropped `deadline`,
+  `event_at`, `metadata`, `shape` and `idempotency_key`. It now skips texts
+  already stored (`dedupe=False` turns that off), keeps those columns and names
+  the columns it does not import in a warning. A row whose date, metadata or
+  shape cannot be read is counted in `errors`.
+- Fix: `Memory.ingest` took a wrong CSV path for CSV text and reported zeros. It
+  now raises `FileNotFoundError`; CSV text is a string with a line break. It
+  also reads the UTF-8 mark Excel writes and refuses a row with `NaN` or
+  infinity, which became pressure 0 or 100.
+- Fix: the guard ignored words under three letters and every script but Latin,
+  and the OpenClaw plugin sent it clipped text. It now reads all words of the
+  whole call. **A rule it cannot compare with an action, such as a Cyrillic
+  rule with an English command and no known action, now returns `CONFLICT`
+  instead of `ALIGNED`, so it blocks.**
 - `surface()` and `detect_torsion()` are about twice as fast on large stores,
   with the same results.
 - Fix: a memory that says a word of the question but has no matching tag could be
@@ -70,7 +112,7 @@
   upgrades its index on open. An older SDK can open an upgraded plain store but may
   return either identity when a name has two types, and it refuses a backup
   holding such a pair.
-- The encrypted store's schema version is now 2. A version 1 store is copied
+- The encrypted store's schema version is now 3. A version 1 store is copied
   to `memory.before-1.pdmstore` and upgraded when it is opened. An older SDK
   refuses the upgraded store with `store_newer_than_app`.
 - Cloud ingest sends each name's type.

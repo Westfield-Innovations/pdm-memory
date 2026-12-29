@@ -36,11 +36,11 @@ import builtins
 import inspect
 import itertools
 import logging
-import math
 import os
 import warnings
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
@@ -74,9 +74,11 @@ from pdm_memory.core.math import (
     half_life_for_signature,
     infer_domain,
     infer_shape,
+    persistence_for_shape,
     resolve_memory_shape,
     weight_of,
 )
+from pdm_memory.core.reconcile import _utc, carried_state, merged_metadata, why_apart
 from pdm_memory.core.record_ids import asked_ids, names_any
 from pdm_memory.core.retrieval import (
     DEFAULT_DIVERSITY_BIAS,
@@ -110,7 +112,7 @@ from pdm_memory.models import (
     TorsionReport,
     Trajectory,
 )
-from pdm_memory.storage.base import BaseStorage
+from pdm_memory.storage.base import BaseStorage, best_by_text
 from pdm_memory.storage.schema import tag_words
 from pdm_memory.types import (
     HookEvent,
@@ -145,6 +147,9 @@ _WRITER_OWNED_FIELDS = frozenset({
 ROUTE_TAGS = "tags"
 ROUTE_AREA = "area"
 ROUTE_LISTING = "listing"
+ROUTE_TEXT = "text"
+# Candidates the words of a cue reach through the text, whatever the tags say.
+TEXT_CANDIDATES = 50
 
 
 class Memory:
@@ -357,7 +362,7 @@ class Memory:
             metadata:       Arbitrary extra data attached to the memory.
             shape:          Memory shape half-life key: ``ephemeral`` / ``behavioral`` /
                             ``structural``. Stored in ``metadata[memory_shape]``. When
-                            omitted, inferred from tags/text when possible.
+                            omitted, a tag that names a shape sets it; the text never does.
             dedupe:         If True, return existing ID when fact hash already stored.
             dedupe_reinforce: When dedupe hits, touch() the existing memory (a use, not a grade).
             idempotency_key:  If set, repeated saves with the same key return the existing ID.
@@ -471,7 +476,7 @@ class Memory:
         pending_keys: list[str] = []
         pending_hashes: list[str] = []
         for item in items:
-            text = str(item.get("text") or item.get("compressed_fact") or "").strip()
+            text = _item_text(item)
             if not text or len(text) > MAX_TEXT_LENGTH:
                 continue
             key = str(item.get("idempotency_key") or "").strip()
@@ -497,7 +502,7 @@ class Memory:
         with ctx:
             for position, item in enumerate(items):
                 try:
-                    text = str(item.get("text") or item.get("compressed_fact") or "").strip()
+                    text = _item_text(item)
                     if not text:
                         errors += 1
                         continue
@@ -945,8 +950,9 @@ class Memory:
         """
         Qualified memories for *cue* (PDM v1.9 changes 12 and 14). Writes nothing.
 
-        In order: activate ids by route (the cue's words in the tag table; the
-        area; the whole scope when the tags reach too few), keep those whose
+        In order: activate ids by route (the cue's words in the text, best
+        matches first; its words in the tag table; the area; the whole scope
+        when the tags reach too few), keep those whose
         carried number may clear θ = *min_p* (0–100, default 30 = 0.3 of full),
         weigh each exactly at one as-of time while the *budget* lasts, rank the
         survivors by match score, and flag them. A result stopped on budget
@@ -1020,7 +1026,7 @@ class Memory:
                 yield from batch
                 if len(batch) < page_size:
                     return
-                cursor = batch[-1].id
+                cursor = self._storage.cursor_after(batch[-1])
 
         downloaded: builtins.list[SignatureRecord] = []
         source = fetch(None, None)
@@ -1041,9 +1047,9 @@ class Memory:
             text: builtins.list[str] | None = None,
         ):
             # A cursor whose row is gone starts over: a repeat is better than a gap.
-            if cursor and any(rec.id == cursor for rec in scan()):
+            if cursor and any(self._storage.cursor_after(rec) == cursor for rec in scan()):
                 rows = itertools.islice(
-                    itertools.dropwhile(lambda rec: rec.id != cursor, scan()), 1, None
+                    itertools.dropwhile(lambda rec: self._storage.cursor_after(rec) != cursor, scan()), 1, None
                 )
             else:
                 rows = scan()
@@ -1060,16 +1066,52 @@ class Memory:
         # each route below.
         pages = pages_of_scan if getattr(self._storage, "filters_locally", False) else fetch
 
+        # The rows whose text answers the cue best go first: no number of rows
+        # sharing one tag, nor the budget, can keep them out.
+        terms = RetrievalEngine._cue_terms(cue) if words else []
+        if not terms:
+            best = []
+        elif pages is fetch:
+            best = self._storage.search_text(
+                terms, user=self._user, limit=TEXT_CANDIDATES,
+                min_pressure=min_pressure, drawer=area, min_carried=theta,
+            )
+        else:
+            best = best_by_text(scan(), terms, TEXT_CANDIDATES)
+        best_ids = {r.id for r in best}
+
         # Too few tagged rows over the gate: the whole scope joins, tagged rows first.
         probe: builtins.list[SignatureRecord] = []
-        if words and phase in (None, "N", "I", "P", "W", "L"):
+        if words and phase in (None, "N", "I", "X", "P", "W", "L"):
             probe = list(itertools.islice(pages(words, None), LISTING_MIN))
         listing = not words or phase in ("P", "W", "L") or (
-            phase in (None, "N", "I") and len(probe) < LISTING_MIN
+            phase in (None, "N", "I", "X") and len(probe) < LISTING_MIN
         )
         routes = ([ROUTE_TAGS] if words else []) + ([ROUTE_AREA] if area else [])
+        cue_words = set(words)
+        if any(cue_words.isdisjoint(tag_words(r.intent_tags)) for r in best):
+            routes.append(ROUTE_TEXT)
         if listing:
             routes.append(ROUTE_LISTING)
+
+        def rest(rows: builtins.list[SignatureRecord], step: str):
+            """*rows*, or those after the last one a continuation of *step* has seen."""
+            start = 0
+            if phase == step and after:
+                places = [r.id for r in rows]
+                place, _, seen = after.partition(":")
+                if not place.isdigit():
+                    place, seen = "0", after
+                # The last row seen is gone: the next one has taken its place.
+                start = places.index(seen) + 1 if seen in places else int(place)
+            return ((step, r) for r in rows[start:])
+
+        def mark(step: str, rec: SignatureRecord) -> str:
+            """Where *step* stopped, in a form that outlives *rec*."""
+            if step not in ("X", "P"):
+                return self._storage.cursor_after(rec)
+            rows = best if step == "X" else probe
+            return f"{[r.id for r in rows].index(rec.id)}:{rec.id}"
 
         def in_text(rec: SignatureRecord) -> bool:
             return by_text and names_any(rec.compressed_fact or "", (), ids)
@@ -1090,8 +1132,10 @@ class Memory:
         def stream():
             if ids and phase in (None, "N", "I"):
                 yield from named_rows()
+            if phase in (None, "N", "I", "X"):
+                yield from ((s, r) for s, r in rest(best, "X") if not (in_text(r) or by_tag(r)))
             for step, rec in other_rows():
-                if not (in_text(rec) or by_tag(rec)):
+                if rec.id not in best_ids and not (in_text(rec) or by_tag(rec)):
                     yield step, rec
 
         def other_rows():
@@ -1109,21 +1153,20 @@ class Memory:
                     )
                 return
             if phase != "L":
-                ids = [r.id for r in probe]
-                start = ids.index(after) + 1 if phase == "P" and after in ids else 0
                 if phase != "W":
-                    yield from (("P", r) for r in probe[start:])
+                    yield from rest(probe, "P")
             seen = {r.id for r in probe}
             # Rows that say a word of the cue come before the rest of the scope,
             # so a small budget is not spent before it reaches them.
             if by_text and words:
-                if phase == "L":
-                    seen.update(r.id for r in pages(None, None, words))
-                else:
+                if phase != "L":
                     for rec in pages(None, after if phase == "W" else None, words):
                         if rec.id not in seen:
                             seen.add(rec.id)
                             yield "W", rec
+                if phase in ("W", "L"):
+                    # Those an earlier part of this question has read.
+                    seen.update(r.id for r in pages(None, None, words))
             yield from (
                 ("L", r)
                 for r in pages(None, after if phase == "L" else None)
@@ -1137,7 +1180,7 @@ class Memory:
                 completed = False
                 break
             evaluated += 1
-            last = (step, rec.id)
+            last = (step, rec)
             if weight_of(rec, as_of)[0] >= theta:
                 survivors.append(rec)
 
@@ -1154,7 +1197,7 @@ class Memory:
             as_of=as_of,
             completed=completed,
             continuation=None if completed or last is None
-            else f"{as_of.isoformat()}|{last[0]}|{last[1]}",
+            else f"{as_of.isoformat()}|{last[0]}|{mark(*last)}",
             evaluated=evaluated,
         )
 
@@ -1750,7 +1793,10 @@ class Memory:
         """
         Replace a torsion pair with one authoritative signature.
 
-        Saves merged fact, then deletes both conflicting records.
+        Saves the merged fact, then deletes both conflicting records. The new
+        record keeps what either of them held: dates, metadata, claim, use and
+        verdict counts, and links. Where they disagree, the one whose text
+        *reconciled_text* repeats wins, else the one with the higher pressure.
 
         Returns:
             ID of the new reconciled signature.
@@ -1766,9 +1812,24 @@ class Memory:
             raise ValueError("reconciled_text cannot be empty")
         text = require_text_fits(reconciled_text)
 
+        winner, other = sorted(
+            (rec_a, rec_b),
+            key=lambda r: ((r.compressed_fact or "").strip() == text, r.p_magnitude),
+            reverse=True,
+        )
         tags = sorted({t for t in rec_a.intent_tags + rec_b.intent_tags if t})
         drawer = rec_a.drawer_domain or rec_b.drawer_domain or "general"
         p_mag = min(100.0, max(rec_a.p_magnitude, rec_b.p_magnitude) + 8.0)
+        predicts = winner if winner.direction else other
+        claim = None
+        if predicts.direction in ("occurs", "absent") and predicts.due is not None:
+            due = predicts.due
+            claim = Claim(
+                predicts.direction,
+                due if due.tzinfo else due.replace(tzinfo=timezone.utc),
+                outcome_source=predicts.outcome_source or None,
+                watch_window_days=predicts.watch_window,
+            )
 
         txn = getattr(self._storage, "transaction", None)
         ctx: AbstractContextManager[None] = txn() if callable(txn) else nullcontext()
@@ -1778,9 +1839,27 @@ class Memory:
                 tags=tags,
                 drawer=drawer,
                 p_magnitude=p_mag,
+                t_persistence=max(rec_a.t_persistence, rec_b.t_persistence),
+                phase_privilege=max(rec_a.phase_privilege, rec_b.phase_privilege),
+                regime=winner.question_regime,
+                deadline=winner.t_deadline or other.t_deadline,
+                event_at=winner.t_event_at or other.t_event_at,
+                metadata=merged_metadata(winner, other),
                 source="reconcile",
                 dedupe=False,
+                claim=claim,
             )
+            self._storage.update(new_id, user=self._user, **carried_state(winner, other))
+            self._move_links({signature_a_id, signature_b_id}, new_id)
+            provenance = self._provenance([winner.id, other.id])
+            if provenance:
+                events, entities = zip(*(provenance.get(r.id, (None, None)) for r in (winner, other)))
+                self._storage.link_signature(  # type: ignore[attr-defined]
+                    new_id,
+                    source_event_id=events[0] or events[1],
+                    primary_entity_id=entities[0] or entities[1],
+                    user=self._user,
+                )
             self._storage.delete(signature_a_id, user=self._user)
             self._storage.delete(signature_b_id, user=self._user)
         logger.info(
@@ -1790,6 +1869,24 @@ class Memory:
             new_id[:8],
         )
         return new_id
+
+    def _provenance(self, ids: Sequence[str]) -> dict[str, tuple[str | None, str | None]]:
+        """The (event, entity) of each of *ids*; empty for a store without an event layer."""
+        read = getattr(self._storage, "provenance_of", None)
+        return read(ids, user=self._user) if callable(read) else {}
+
+    def _move_links(self, old_ids: set[str], new_id: str) -> None:
+        """Give *new_id* the links *old_ids* have to and from every other memory."""
+        try:
+            ids = sorted(old_ids)
+            out = self._storage.links(self._user, ids, side="out")
+            into = self._storage.links(self._user, ids, side="in")
+        except NotImplementedError:
+            return  # a store without links has none to move
+        moved = [replace(lk, pressure_id=new_id) for lk in out if lk.neighbor_id not in old_ids]
+        moved += [replace(lk, neighbor_id=new_id) for lk in into if lk.pressure_id not in old_ids]
+        if moved:
+            self._storage.write_links(self._user, moved)
 
     def audit_and_heal(
         self,
@@ -1807,6 +1904,8 @@ class Memory:
         1. ``detect_torsion`` across the store (optional drawer filter).
         2. Auto-reconcile pairs with ``torsion_score > auto_reconcile_threshold``
            (default ``0.85``), highest score first; overlapping IDs skipped.
+           A pair with different dates or about different entities is never
+           merged here: it is counted in ``skipped`` and left as it was.
         3. Optional count of the silent set (nothing is deleted).
 
         Returns:
@@ -1839,6 +1938,7 @@ class Memory:
             all_ids.add(report.signature_a_id)
             all_ids.add(report.signature_b_id)
         records = self._storage.get_many(list(all_ids), user=self._user)
+        entities = {mid: entity for mid, (_, entity) in self._provenance(list(all_ids)).items()}
 
         for report in candidates:
             a_id = report.signature_a_id
@@ -1849,6 +1949,15 @@ class Memory:
             rec_a = records.get(a_id)
             rec_b = records.get(b_id)
             if rec_a is None or rec_b is None:
+                skipped += 1
+                continue
+
+            apart = why_apart(rec_a, rec_b)
+            entity_a, entity_b = entities.get(a_id), entities.get(b_id)
+            if entity_a and entity_b and entity_a != entity_b:
+                apart = "different linked entities"
+            if apart:
+                logger.info("[PDM] audit_and_heal keeps %s and %s: %s", a_id[:8], b_id[:8], apart)
                 skipped += 1
                 continue
 
@@ -2055,7 +2164,7 @@ class Memory:
             silent += sum(1 for rec in page if weight_of(rec, as_of)[0] < theta)
             if len(page) < 500:
                 return silent
-            cursor = page[-1].id
+            cursor = self._storage.cursor_after(page[-1])
 
     def decay(self, dry_run: bool = False) -> dict[str, int]:
         """
@@ -2284,6 +2393,8 @@ class Memory:
         batch_size: int = 50,
         on_progress: Any | None = None,
         llm_model: str | None = None,
+        *,
+        dedupe: bool = True,
     ) -> dict[str, int]:
         """
         Ingest legacy data into PDM memory.
@@ -2291,18 +2402,24 @@ class Memory:
         Task 3.1 / 3.2 / 3.3.
 
         Args:
-            data_source: list[dict], CSV file path (str), or list[str].
+            data_source: list[dict], list[str], a CSV file path, or CSV text
+                         (a string with a line break). A path that cannot be
+                         read raises ``OSError``.
             mapping:     Maps source field names → PDM field names.
                          Example: {"text": "compressed_fact", "importance": "p_magnitude"}
-                         Defaults auto-detect common field names.
+                         Defaults auto-detect common field names. ``deadline``,
+                         ``event_at`` (ISO 8601), ``metadata`` (JSON), ``shape``
+                         and ``idempotency_key`` are kept as in :meth:`save`; a
+                         column that maps to nothing is named in a warning.
             llm_client:  Optional LLM client for auto-signature generation (Task 3.2).
                          If None, raw text ingestion is used.
             batch_size:  Records per processing batch (Task 3.3).
             on_progress: Optional callback(processed: int, total: int).
             llm_model:   Model for ``llm_client``. Default: a small one per provider.
+            dedupe:      Skip a row whose text is already stored, as :meth:`save_many` does.
 
         Returns:
-            Dict with keys: saved, skipped, errors, plus ``blocked`` (rows a
+            Dict with keys: saved, skipped (no text, or already stored), errors, plus ``blocked`` (rows a
             filter refused) when the memory has filters.
 
         Raises:
@@ -2319,6 +2436,7 @@ class Memory:
             llm_client=llm_client,
             llm_model=llm_model,
             check=self._check_filters if self._filters else None,
+            dedupe=dedupe,
         )
         processor = BatchProcessor(batch_size=batch_size)
         counts = processor.process(data_source, ingester, on_progress=on_progress)
@@ -2344,7 +2462,7 @@ class Memory:
             limit:      Page size (default 50).
             min_pressure: Minimum stored p_magnitude.
             drawer:     Optional drawer filter.
-            cursor_id:  Last ID from the previous page (``next_cursor_id``).
+            cursor_id:  ``next_cursor_id`` of the previous page.
 
         Returns:
             MemoryListPage with ``items`` and ``next_cursor_id`` when more pages exist.
@@ -2357,7 +2475,7 @@ class Memory:
             cursor_id=cursor_id,
         )
         hits = [self._record_to_hit(rec) for rec in records]
-        next_cursor = records[-1].id if len(records) == limit else None
+        next_cursor = self._storage.cursor_after(records[-1]) if len(records) == limit else None
         return MemoryListPage(items=hits, next_cursor_id=next_cursor)
 
     def list_drawers(self) -> builtins.list[DrawerInfo]:
@@ -2613,7 +2731,7 @@ class Memory:
         resolved_shape = resolve_memory_shape(meta, resolved_tags, text)
         # Shape half-life must not sit behind a longer grace window (e.g. default
         # t_persistence=30 would block ephemeral 2h decay for a month).
-        resolved_t = self._clamp_persistence_to_shape(t_persistence, resolved_shape)
+        resolved_t = persistence_for_shape(t_persistence, resolved_shape)
         eff_spike = calculate_effective_spike(p_magnitude, resolved_t, phase_privilege)
 
         # Companion parity: a future deadline without event_at still needs an
@@ -2647,24 +2765,6 @@ class Memory:
             allowed = ", ".join(sorted(SHAPE_HALF_LIVES))
             raise ValueError(f"Unknown memory shape '{shape}'. Expected one of: {allowed}")
         return shape
-
-    @classmethod
-    def _clamp_persistence_to_shape(
-        cls,
-        t_persistence: float,
-        shape: str | None,
-    ) -> float:
-        """Keep shape half-lives usable despite the default 30-day grace window."""
-        if not shape:
-            return t_persistence
-        half_life = SHAPE_HALF_LIVES.get(shape)
-        if half_life is None or not math.isfinite(half_life):
-            return t_persistence
-        if shape == "ephemeral":
-            # Status-like memories must start decaying immediately; a grace equal
-            # to T½ would push the first half-life out to ~4 hours.
-            return 0.0
-        return min(float(t_persistence), float(half_life))
 
     @classmethod
     def _metadata_with_shape(
@@ -2747,15 +2847,18 @@ class Memory:
                 text if text is not None else rec.compressed_fact,
             )
             current_t = fields.get("t_persistence", rec.t_persistence)
-            clamped_t = self._clamp_persistence_to_shape(current_t, resolved_shape)
+            clamped_t = persistence_for_shape(current_t, resolved_shape)
             if clamped_t != current_t:
                 fields["t_persistence"] = clamped_t
         if deadline is not None:
             fields["t_deadline"] = deadline
         if event_at is not None:
             fields["t_event_at"] = event_at
-        elif deadline is not None and rec.t_event_at is None:
-            # Same backfill rule as save(): deadline implies event when unset.
+        elif deadline is not None and (
+            rec.t_event_at is None or _utc(rec.t_event_at) == _utc(rec.t_deadline)
+        ):
+            # Same backfill rule as save(): the deadline is the event date unless
+            # another was given, so a date save() filled in moves with it.
             fields["t_event_at"] = deadline
 
         if any(key in fields for key in ("t_persistence", "phase_privilege")):
@@ -2853,7 +2956,7 @@ class Memory:
                 records.extend(batch)
                 if len(batch) < batch_limit:
                     break
-                cursor_id = batch[-1].id
+                cursor_id = self._storage.cursor_after(batch[-1])
             return records
 
         if not query_tokens:
@@ -2955,8 +3058,13 @@ class Memory:
         return None
 
 
+def _item_text(item: dict[str, Any]) -> str:
+    """The text of a batch item as :meth:`Memory.save` keeps it."""
+    return str(item.get("text") or item.get("compressed_fact") or "").strip()
+
+
 def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]:
-    """``(as_of, phase, last_id)`` from a continuation this memory wrote."""
+    """``(as_of, phase, where it stopped)`` from a continuation this memory wrote."""
     if not token:
         return None, None, None
     as_of, _, rest = token.partition("|")
@@ -2965,7 +3073,7 @@ def _resume(token: str | None) -> tuple[datetime | None, str | None, str | None]
         parsed = datetime.fromisoformat(as_of)
     except ValueError:
         parsed = None
-    if parsed is None or phase not in ("N", "I", "T", "F", "P", "W", "L") or not last:
+    if parsed is None or phase not in ("N", "I", "X", "T", "F", "P", "W", "L") or not last:
         raise ValueError("Not a continuation this memory wrote.")
     return parsed, phase, last
 

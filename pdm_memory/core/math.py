@@ -458,58 +458,38 @@ def infer_regime(tags: list[str]) -> str:
     return "neutral"
 
 
+# Tags that state how long a fact lasts. A topic word, such as "status", does not.
+SHAPE_TAGS: dict[str, str] = {
+    "ephemeral": "ephemeral",
+    "temporary": "ephemeral",
+    "behavioral": "behavioral",
+    "habit": "behavioral",
+    "structural": "structural",
+}
+
+
 def infer_shape(tags: list[str] | None = None, text: str = "") -> str | None:
     """
-    Infer memory shape from tags and/or fact text.
+    The memory shape that a tag states: ``ephemeral`` / ``behavioral`` /
+    ``structural``, or ``None`` (caller then uses domain half-life).
 
-    Returns one of ``ephemeral`` / ``behavioral`` / ``structural``, or ``None``
-    when nothing matches (caller then uses domain half-life).
+    Only a whole tag counts. *text* is accepted for older callers and never
+    decides: one word in it says nothing about how long the fact lasts.
     """
-    parts = list(tags or [])
-    if text:
-        parts.append(text)
-    if not parts:
-        return None
-    blob = " ".join(parts).lower()
-    if any(
-        k in blob
-        for k in (
-            "busy",
-            "status",
-            "mood",
-            "currently",
-            "right now",
-            "temporary",
-            "ephemeral",
-        )
-    ):
-        return "ephemeral"
-    if any(
-        k in blob
-        for k in (
-            "habit",
-            "usually",
-            "prefers",
-            "tends to",
-            "writes",
-            "behavioral",
-        )
-    ):
-        return "behavioral"
-    if any(
-        k in blob
-        for k in (
-            "born",
-            "lives in",
-            "from ",
-            "named",
-            "identity",
-            "always true",
-            "structural",
-        )
-    ):
-        return "structural"
-    return None
+    stated = {SHAPE_TAGS.get(str(tag).strip().lower()) for tag in tags or []}
+    return next((shape for shape in ("ephemeral", "behavioral", "structural") if shape in stated), None)
+
+
+def persistence_for_shape(t_persistence: float, shape: str | None) -> float:
+    """Keep shape half-lives usable despite the default 30-day grace window."""
+    half_life = SHAPE_HALF_LIVES.get(shape) if shape else None
+    if half_life is None or not math.isfinite(half_life):
+        return t_persistence
+    if shape == "ephemeral":
+        # Status-like memories must start decaying immediately; a grace equal
+        # to T½ would push the first half-life out to ~4 hours.
+        return 0.0
+    return min(float(t_persistence), float(half_life))
 
 
 def resolve_memory_shape(
@@ -518,7 +498,7 @@ def resolve_memory_shape(
     text: str = "",
 ) -> str | None:
     """
-    Resolve memory shape: explicit ``metadata[memory_shape]`` wins, else infer.
+    Resolve memory shape: explicit ``metadata[memory_shape]`` wins, else a tag.
 
     Unknown explicit values are ignored so callers fall back to domain half-life.
     """

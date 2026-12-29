@@ -1,9 +1,12 @@
 /**
- * Build a short, deterministic intent string for pdm_memory.verify().
+ * Build the deterministic intent string for pdm_memory.verify(), and a short
+ * summary of the same call for receipts.
+ *
+ * The intent holds the whole call: a part left out is a part no rule can stop.
  *
  * Do not emit a `file=` field label — verify() tokenizes labels, and the bare
  * word "file" false-triggers rules like "never create a file named …" for
- * every write. Prefer `path=<basename-or-path>` so only the real name matters.
+ * every write. Use `path=` so only the real name matters.
  */
 
 const PATH_KEYS = ["path", "file", "filename", "file_path", "filepath", "target"] as const;
@@ -12,7 +15,7 @@ const CONTENT_KEYS = ["content", "text", "patch", "script", "input"] as const;
 
 const CONTENT_PREVIEW_MAX = 120;
 const COMMAND_MAX = 800;
-const INTENT_MAX = 1000;
+const SUMMARY_MAX = 1000;
 
 function asNonEmptyString(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -42,14 +45,54 @@ function clip(value: string, maxLen: number): string {
   return `${value.slice(0, Math.max(0, maxLen - 1))}…`;
 }
 
+function asText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
+}
+
+function labelFor(key: string): string {
+  const known = (keys: readonly string[]) => keys.includes(key);
+  if (known(PATH_KEYS)) return "path=";
+  if (known(COMMAND_KEYS)) return "command=";
+  if (known(CONTENT_KEYS)) return "content≈";
+  return `${key}=`;
+}
+
 /**
- * Compact tool intent for the GAA gate.
+ * The complete tool call for the GAA gate, nothing clipped.
  *
  * Examples:
- *   write path=config.py content≈DB_HOST=…
+ *   write path=/srv/app/config.py content≈DB_HOST=…
  *   exec command=curl http://localhost:8080/api/health
  */
 export function buildIntentText(
+  toolName: string,
+  params: Record<string, unknown> = {},
+): string {
+  const parts: string[] = [asNonEmptyString(toolName) || "unknown_tool"];
+  const main: readonly string[] = [...PATH_KEYS, ...COMMAND_KEYS, ...CONTENT_KEYS];
+  const keys = [
+    ...main.filter((key) => key in params),
+    ...Object.keys(params).filter((key) => !main.includes(key)),
+  ];
+  for (const key of keys) {
+    const value = params[key];
+    if (value === undefined || value === null) continue;
+    const text = asText(value);
+    if (text) parts.push(`${labelFor(key)}${text}`);
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Short form of the call for receipts and logs, which must not collect whole
+ * files or long commands. Never pass it to verify().
+ */
+export function summarizeIntent(
   toolName: string,
   params: Record<string, unknown> = {},
 ): string {
@@ -58,9 +101,6 @@ export function buildIntentText(
 
   const path = firstString(params, PATH_KEYS);
   if (path) {
-    // Basename only — long absolute paths dilute verify() resonance and can
-    // fail-open a real ban. Never emit a `file=` label (token "file" false-hits
-    // rules like "never create a file named …").
     parts.push(`path=${basename(path)}`);
   }
 
@@ -91,5 +131,5 @@ export function buildIntentText(
     }
   }
 
-  return clip(parts.join(" "), INTENT_MAX);
+  return clip(parts.join(" "), SUMMARY_MAX);
 }

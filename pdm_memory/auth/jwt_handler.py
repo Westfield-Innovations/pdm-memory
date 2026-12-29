@@ -15,8 +15,11 @@ Usage:
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import time
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -104,24 +107,32 @@ class JWTAuth:
                 "Please provide a new token via Memory(token=...)."
             )
 
+    def account(self) -> str:
+        """Whose token this is, as the token says; "" when it does not."""
+        claims = self._claims(self._token)
+        return str(claims.get("user_id") or claims.get("sub") or claims.get("username") or "")
+
     # ------------------------------------------------------------------
     # Private
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _decode_exp(token: str) -> float | None:
-        """Decode the 'exp' claim from a JWT without validating the signature."""
+    def _claims(token: str) -> dict[str, Any]:
+        """The claims of a JWT, its signature not validated; {} when it cannot be read."""
+        parts = token.split(".")
+        if len(parts) != 3:
+            return {}
+        payload = parts[1] + "=" * (4 - len(parts[1]) % 4)
         try:
-            import base64
-            import json
-            parts = token.split(".")
-            if len(parts) != 3:
-                return None
-            payload = parts[1]
-            # Add padding
-            payload += "=" * (4 - len(payload) % 4)
-            decoded = base64.urlsafe_b64decode(payload)
-            claims = json.loads(decoded)
-            return float(claims.get("exp", 0)) or None
-        except Exception:
+            claims = json.loads(base64.urlsafe_b64decode(payload))
+        except ValueError:
+            return {}
+        return claims if isinstance(claims, dict) else {}
+
+    @classmethod
+    def _decode_exp(cls, token: str) -> float | None:
+        """The 'exp' claim of a JWT, or None."""
+        try:
+            return float(cls._claims(token).get("exp", 0)) or None
+        except (TypeError, ValueError):
             return None

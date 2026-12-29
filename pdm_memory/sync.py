@@ -10,7 +10,17 @@ mem.sync() copies signatures between a local SQLite store and the AZUS cloud.
 Direction options:
   "push"          — local → cloud
   "pull"          — cloud → local
-  "bidirectional" — both directions; higher p_magnitude wins on conflict
+  "bidirectional" — both directions
+
+What moves: new memories, edits (text, tags, pressure, dates, metadata) and
+deletions. The local store keeps the content hash each side had after the last
+sync, so a side whose hash changed is the side that was edited.
+
+When both sides changed, the later change wins. A side with a known change time
+beats one without: the cloud reports the time of a deletion and of an edit made
+through this SDK, but not of an edit made elsewhere. With no time on either side
+a deletion wins, then the higher p_magnitude, then the side being copied from
+(local for "bidirectional").
 
 Usage:
     mem.sync(direction="push")
@@ -24,13 +34,24 @@ Or standalone:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Any
 
-from pdm_memory.storage.base import BaseStorage
+from pdm_memory.core.signature import SignatureRecord
+from pdm_memory.storage.base import BaseStorage, SyncedRow
 from pdm_memory.storage.errors import CloudStorageError
+from pdm_memory.storage.schema import hash_fact_text, is_hash_marker
 
 logger = logging.getLogger(__name__)
+
+_PAGE = 500
+_GONE = ""  # the hash of a memory that is deleted, or not there
+_PUSH, _PULL = "push", "pull"
 
 
 @dataclass
@@ -38,23 +59,34 @@ class SyncReport:
     direction: str
     pushed: int = 0
     pulled: int = 0
+    deleted: int = 0
     conflicts_resolved: int = 0
     errors: int = 0
 
     def __str__(self) -> str:
         return (
             f"SyncReport(direction={self.direction}, "
-            f"pushed={self.pushed}, pulled={self.pulled}, "
+            f"pushed={self.pushed}, pulled={self.pulled}, deleted={self.deleted}, "
             f"conflicts={self.conflicts_resolved}, errors={self.errors})"
         )
 
 
+@dataclass
+class _Pair:
+    """One memory on both sides, and how the last sync left it."""
+
+    local: SignatureRecord | None
+    remote: SignatureRecord | None
+    base: SyncedRow | None = None
+
+
 class MemorySync:
     """
-    Bidirectional sync between a local BaseStorage and CloudDriver.
+    Sync between a local BaseStorage and a CloudDriver (or any other store).
 
-    Conflict resolution: signature with higher p_magnitude wins.
-    If equal, the more recently created one wins.
+    ``pushed`` and ``pulled`` count new and edited memories, ``deleted`` the
+    deletions carried either way, ``conflicts_resolved`` those of all of them
+    where both sides had changed.
     """
 
     def __init__(self, local: BaseStorage, cloud: BaseStorage) -> None:
@@ -78,19 +110,30 @@ class MemorySync:
         Args:
             user:       User whose memories to sync.
             direction:  "push" | "pull" | "bidirectional"
-            batch_size: Records per cloud batch (avoids large payloads).
+            batch_size: New records per batch (avoids large payloads).
 
         Returns:
             SyncReport with counts.
         """
+        if direction not in (_PUSH, _PULL, "bidirectional"):
+            raise ValueError(f"direction is push, pull or bidirectional, not {direction!r}")
         report = SyncReport(direction=direction)
+        try:
+            # Both sides are read whole before the first write: a side that
+            # cannot be read must not look like a side where all was deleted.
+            local = _read_all(self._local, user)
+            remote = _read_all(self._cloud, user)
+            base = self._state(user)
+            pairs, copies = _match(local, remote, base)
+            self._confirm_gone(pairs, user)
+        except Exception as e:
+            logger.error("[PDM-Sync] %s failed before any write: %s", direction, e)
+            report.errors += 1
+            return report
 
-        if direction in ("push", "bidirectional"):
-            self._push(user, batch_size, report)
-
-        if direction in ("pull", "bidirectional"):
-            self._pull(user, batch_size, report)
-
+        _Run(self._local, self._cloud, user, max(1, batch_size), report).apply(
+            pairs, copies, keep_state=base is not None
+        )
         logger.info("[PDM-Sync] %s", report)
         return report
 
@@ -98,82 +141,333 @@ class MemorySync:
     # Private
     # ------------------------------------------------------------------
 
-    def _push(self, user: str, batch_size: int, report: SyncReport) -> None:
-        """Send local records to cloud."""
+    def _state(self, user: str) -> list[SyncedRow] | None:
         try:
-            local_records = self._local.list(user=user, limit=10_000)
+            return self._local.sync_state(user, self._cloud.sync_key)
+        except NotImplementedError:
+            return None  # such a store syncs edits by time and pressure alone
 
-            for i in range(0, len(local_records), batch_size):
-                batch = local_records[i : i + batch_size]
-                for rec in batch:
-                    try:
-                        # 404 → None; network/5xx → CloudStorageError (do NOT re-save)
-                        cloud_rec = self._cloud.get(rec.id, user=user)
-                        if cloud_rec is None:
-                            self._cloud.save(rec)
-                            report.pushed += 1
-                        else:
-                            if rec.p_magnitude > cloud_rec.p_magnitude:
-                                self._cloud.update(
-                                    rec.id,
-                                    user=user,
-                                    p_magnitude=rec.p_magnitude,
-                                    compressed_fact=rec.compressed_fact,
-                                    t_deadline=rec.t_deadline,
-                                    t_event_at=rec.t_event_at,
-                                    urgency_rate=rec.urgency_rate,
-                                    intent_tags=rec.intent_tags,
-                                    validation_prediction_total=rec.validation_prediction_total,
-                                    validation_prediction_correct=rec.validation_prediction_correct,
-                                )
-                                report.conflicts_resolved += 1
-                    except CloudStorageError as e:
-                        logger.warning("[PDM-Sync] push error for %s: %s", rec.id, e)
-                        report.errors += 1
-                    except Exception as e:
-                        logger.warning("[PDM-Sync] push error for %s: %s", rec.id, e)
-                        report.errors += 1
-        except CloudStorageError as e:
-            logger.error("[PDM-Sync] push failed: %s", e)
-            report.errors += 1
-        except Exception as e:
-            logger.error("[PDM-Sync] push failed: %s", e)
-            report.errors += 1
+    def _confirm_gone(self, pairs: list[_Pair], user: str) -> None:
+        """Drop the pairs whose cloud row the listing missed but which is still there."""
+        missing = [p.base.remote_id for p in pairs if p.base and p.remote is None and p.local]
+        if missing:
+            there = self._cloud.get_many(missing, user=user)
+            pairs[:] = [p for p in pairs if not (p.base and p.remote is None
+                                                 and p.base.remote_id in there)]
 
-    def _pull(self, user: str, batch_size: int, report: SyncReport) -> None:
-        """Fetch cloud records into local storage."""
+
+class _Run:
+    """The writes of one sync."""
+
+    def __init__(
+        self,
+        local: BaseStorage,
+        cloud: BaseStorage,
+        user: str,
+        batch_size: int,
+        report: SyncReport,
+    ) -> None:
+        self._local = local
+        self._cloud = cloud
+        self._user = user
+        self._batch_size = batch_size
+        self._report = report
+        # What to remember of each memory, and which way it was just written.
+        self._done: list[tuple[SyncedRow, str | None]] = []
+        self._forget: list[str] = []
+
+    def apply(
+        self,
+        pairs: Sequence[_Pair],
+        copies: dict[str, list[SignatureRecord]],
+        *,
+        keep_state: bool,
+    ) -> None:
+        allowed = {_PUSH, _PULL} if self._report.direction == "bidirectional" else {
+            self._report.direction
+        }
+        new_local: list[SignatureRecord] = []
+        new_remote: list[SignatureRecord] = []
+        for pair in pairs:
+            action, conflict = _decide(pair, prefer=min(allowed, key=lambda d: d != _PUSH))
+            if action is None:
+                self._settle(pair)
+                continue
+            if action not in allowed:
+                continue
+            source, target = (
+                (pair.local, pair.remote) if action == _PUSH else (pair.remote, pair.local)
+            )
+            self._report.conflicts_resolved += conflict
+            if source is not None and not source.is_deleted and target is None:
+                (new_remote if action == _PUSH else new_local).append(source)
+                if action == _PULL and pair.base and pair.base.local_id != source.id:
+                    self._forget.append(pair.base.local_id)
+                continue
+            store = self._cloud if action == _PUSH else self._local
+            try:
+                self._change(store, source, target)
+                if action == _PUSH and pair.local is not None:
+                    for copy in copies.get(pair.local.id, ()):
+                        store.delete(copy.id, user=self._user)
+            except Exception as e:
+                self._failed(action, pair, e)
+                continue
+            self._settle(pair, wrote=action)
+
+        # A key can be held once, and a deleted row still holds its own.
+        keys = {p.local.idempotency_key for p in pairs if p.local}
+        self._add(new_remote, self._cloud, _PUSH)
+        self._add(
+            [
+                replace(
+                    rec,
+                    user=self._user,
+                    origin_id="",
+                    idempotency_key=None if rec.idempotency_key in keys else rec.idempotency_key,
+                )
+                for rec in new_local
+            ],
+            self._local,
+            _PULL,
+        )
+        if keep_state:
+            self._save_state()
+
+    def _change(
+        self,
+        store: BaseStorage,
+        source: SignatureRecord | None,
+        target: SignatureRecord | None,
+    ) -> None:
+        if target is None:
+            return
+        if source is None or source.is_deleted:
+            store.delete(target.id, user=self._user)
+            self._report.deleted += 1
+            return
+        # The verdict counts of the side that has seen more of them.
+        graded = max(source, target, key=lambda r: r.validation_prediction_total)
+        store.overwrite(
+            target.id,
+            replace(
+                source,
+                origin_id=target.origin_id or source.origin_id,
+                idempotency_key=target.idempotency_key,
+                metadata={**(target.metadata or {}), **(source.metadata or {})},
+                validation_prediction_total=graded.validation_prediction_total,
+                validation_prediction_correct=graded.validation_prediction_correct,
+            ),
+            user=self._user,
+        )
+        self._count(_PUSH if store is self._cloud else _PULL)
+
+    def _add(self, records: list[SignatureRecord], store: BaseStorage, action: str) -> None:
+        for start in range(0, len(records), self._batch_size):
+            batch = records[start : start + self._batch_size]
+            try:
+                results = [(r.id, r.error) for r in store.save_batch(batch)]
+            except CloudStorageError as e:
+                # The cloud may have kept part of it: the next sync finds those
+                # rows by their origin id, while a retry here would copy them.
+                logger.warning("[PDM-Sync] %s error for %d memories: %s", action, len(batch), e)
+                self._report.errors += len(batch)
+                continue
+            except Exception as e:
+                logger.debug("[PDM-Sync] batch refused, saving one by one: %s", e)
+                results = [_save_one(store, rec) for rec in batch]
+            for rec, (new_id, error) in zip(batch, results):
+                if error or not new_id:
+                    logger.warning("[PDM-Sync] %s error for %s: %s", action, rec.id, error)
+                    self._report.errors += 1
+                    continue
+                self._count(action)
+                mark = _fingerprint(rec)
+                ids = (rec.id, new_id) if action == _PUSH else (new_id, rec.id)
+                self._done.append((SyncedRow(*ids, mark, mark), action))
+
+    def _count(self, action: str) -> None:
+        if action == _PUSH:
+            self._report.pushed += 1
+        else:
+            self._report.pulled += 1
+
+    def _failed(self, action: str, pair: _Pair, error: Exception) -> None:
+        rec = pair.local or pair.remote
+        logger.warning("[PDM-Sync] %s error for %s: %s", action, rec.id if rec else "?", error)
+        self._report.errors += 1
+
+    def _settle(self, pair: _Pair, wrote: str | None = None) -> None:
+        """Note that both sides of *pair* now agree."""
+        if pair.local is None or pair.remote is None:
+            # One side has no row left, so there is nothing to compare again.
+            if pair.base:
+                self._forget.append(pair.base.local_id)
+            return
+        left, right = _fingerprint(pair.local), _fingerprint(pair.remote)
+        if wrote == _PUSH:
+            right = left
+        elif wrote == _PULL:
+            left = right
+        row = SyncedRow(pair.local.id, pair.remote.id, left, right)
+        if row != pair.base:
+            self._done.append((row, wrote))
+
+    def _save_state(self) -> None:
+        """
+        Store what each side holds now.
+
+        The side just written is read back, as a store may keep a value its own
+        way. The other is not: an edit made there meanwhile must still be seen.
+        """
         try:
-            cloud_records = self._cloud.list(user=user, limit=10_000)
-
-            for i in range(0, len(cloud_records), batch_size):
-                batch = cloud_records[i : i + batch_size]
-                for rec in batch:
-                    try:
-                        local_rec = self._local.get(rec.id, user=user)
-                        if local_rec is None:
-                            self._local.save(rec)
-                            report.pulled += 1
-                        else:
-                            if rec.p_magnitude > local_rec.p_magnitude:
-                                self._local.update(
-                                    rec.id,
-                                    user=user,
-                                    p_magnitude=rec.p_magnitude,
-                                    compressed_fact=rec.compressed_fact,
-                                    t_deadline=rec.t_deadline,
-                                    t_event_at=rec.t_event_at,
-                                    urgency_rate=rec.urgency_rate,
-                                    intent_tags=rec.intent_tags,
-                                    validation_prediction_total=rec.validation_prediction_total,
-                                    validation_prediction_correct=rec.validation_prediction_correct,
-                                )
-                                report.conflicts_resolved += 1
-                    except Exception as e:
-                        logger.warning("[PDM-Sync] pull error for %s: %s", rec.id, e)
-                        report.errors += 1
-        except CloudStorageError as e:
-            logger.error("[PDM-Sync] pull failed: %s", e)
-            report.errors += 1
+            wrote = {_PUSH: [], _PULL: []}  # type: dict[str, list[str]]
+            for row, action in self._done:
+                if action and row.local_hash != _GONE:
+                    wrote[action].append(row.remote_id if action == _PUSH else row.local_id)
+            pushed = self._cloud.get_many(wrote[_PUSH], user=self._user) if wrote[_PUSH] else {}
+            pulled = self._local.get_many(wrote[_PULL], user=self._user) if wrote[_PULL] else {}
+            rows = []
+            for row, action in self._done:
+                if action == _PUSH and row.remote_id in pushed:
+                    row = replace(row, remote_hash=_fingerprint(pushed[row.remote_id]))
+                elif action == _PULL and row.local_id in pulled:
+                    row = replace(row, local_hash=_fingerprint(pulled[row.local_id]))
+                rows.append(row)
+            key = self._cloud.sync_key
+            self._local.save_sync_state(self._user, key, rows)
+            self._local.drop_sync_state(self._user, key, self._forget)
         except Exception as e:
-            logger.error("[PDM-Sync] pull failed: %s", e)
-            report.errors += 1
+            logger.warning("[PDM-Sync] the state of this sync was not kept: %s", e)
+            self._report.errors += 1
+
+
+def _read_all(store: BaseStorage, user: str) -> list[SignatureRecord]:
+    """Every row of *user*, deleted ones included, however many there are."""
+    found: dict[str, SignatureRecord] = {}
+    cursor: str | None = None
+    while True:
+        page = store.list(user=user, limit=_PAGE, cursor_id=cursor, include_deleted=True)
+        new = [rec for rec in page if rec.id not in found]
+        found.update((rec.id, rec) for rec in new)
+        if len(page) < _PAGE or not new:
+            return list(found.values())
+        cursor = store.cursor_after(page[-1])
+
+
+def _match(
+    local: list[SignatureRecord],
+    remote: list[SignatureRecord],
+    base: list[SyncedRow] | None,
+) -> tuple[list[_Pair], dict[str, list[SignatureRecord]]]:
+    """
+    Pair the rows of both sides, and list the spare cloud copies by local id.
+
+    The cloud gives a memory an id of its own, so after the ids the last sync
+    noted, and equal ids, a row is known by the origin id it was pushed with,
+    then by its idempotency key. Syncs before this one could push the same
+    memory many times over; those spare copies are not pulled back.
+    """
+    left = {rec.id: rec for rec in local}
+    right = {rec.id: rec for rec in remote}
+    pairs = [
+        _Pair(left.pop(row.local_id, None), right.pop(row.remote_id, None), row)
+        for row in base or ()
+    ]
+    paired = {p.local.id for p in pairs if p.local}
+    for memory_id in [i for i in left if i in right]:
+        pairs.append(_Pair(left.pop(memory_id), right.pop(memory_id)))
+        paired.add(memory_id)
+
+    keys: tuple[Callable[[SignatureRecord], str], Callable[[SignatureRecord], str]]
+    for keys in (
+        (lambda rec: rec.id, lambda rec: rec.origin_id),
+        (lambda rec: rec.idempotency_key or "", lambda rec: rec.idempotency_key or ""),
+    ):
+        wanted = {key: rec for rec in left.values() if (key := keys[0](rec))}
+        # A live copy first, so a deleted one does not delete the memory.
+        for rec in sorted(right.values(), key=lambda r: r.is_deleted):
+            mine = wanted.pop(keys[1](rec), None)
+            if mine is not None:
+                pairs.append(_Pair(left.pop(mine.id), right.pop(rec.id)))
+                paired.add(mine.id)
+
+    copies: dict[str, list[SignatureRecord]] = {}
+    for rec in list(right.values()):
+        if rec.origin_id in paired:
+            del right[rec.id]
+            if not rec.is_deleted:
+                copies.setdefault(rec.origin_id, []).append(rec)
+
+    pairs += [_Pair(rec, None) for rec in left.values()]
+    pairs += [_Pair(None, rec) for rec in right.values()]
+    return pairs, copies
+
+
+def _decide(pair: _Pair, *, prefer: str) -> tuple[str | None, bool]:
+    """Which way *pair* must be copied (None: no way), and whether both sides changed."""
+    left, right = _fingerprint(pair.local), _fingerprint(pair.remote)
+    if left == right:
+        return None, False
+    if pair.base:
+        left_changed = left != pair.base.local_hash
+        right_changed = right != pair.base.remote_hash
+        if left_changed != right_changed:
+            return (_PUSH if left_changed else _PULL), False
+        if not left_changed:
+            return None, False
+    elif pair.local is None:
+        return _PULL, False
+    elif pair.remote is None:
+        return _PUSH, False
+
+    changed_left, changed_right = _changed_at(pair.local), _changed_at(pair.remote)
+    if changed_left != changed_right:
+        if changed_left and changed_right:
+            return (_PUSH if changed_left > changed_right else _PULL), True
+        return (_PUSH if changed_left else _PULL), True
+    if _GONE in (left, right):
+        return (_PUSH if left == _GONE else _PULL), True
+    p_left = pair.local.p_magnitude if pair.local else 0.0
+    p_right = pair.remote.p_magnitude if pair.remote else 0.0
+    if p_left != p_right:
+        return (_PUSH if p_left > p_right else _PULL), True
+    return prefer, True
+
+
+def _changed_at(rec: SignatureRecord | None) -> datetime | None:
+    return _utc(rec.updated_at) if rec else None
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _fingerprint(rec: SignatureRecord | None) -> str:
+    """A hash of what a sync carries, the same whichever store the memory is read from."""
+    if rec is None or rec.is_deleted:
+        return _GONE
+    text = (rec.compressed_fact or "").strip()
+    content: list[Any] = [
+        # A store that keeps only hashes holds this very hash in its marker.
+        text[len("[HASH:") : -1] if is_hash_marker(text) else hash_fact_text(text),
+        sorted({str(tag).strip() for tag in rec.intent_tags or ()}),
+        [round(float(n), 6) for n in (rec.p_magnitude, rec.t_persistence, rec.phase_privilege)],
+        round(max(1.0, min(10.0, float(rec.urgency_rate))), 6),  # the range the cloud keeps
+        [t.isoformat() if t else None for t in (_utc(rec.t_deadline), _utc(rec.t_event_at))],
+        # Keys with an underscore are the transport's own.
+        {k: v for k, v in (rec.metadata or {}).items() if not str(k).startswith("_")},
+    ]
+    raw = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _save_one(store: BaseStorage, rec: SignatureRecord) -> tuple[str | None, str | None]:
+    try:
+        return store.save(rec), None
+    except Exception as e:
+        return None, str(e)

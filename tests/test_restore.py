@@ -157,7 +157,9 @@ def rows_of(path):
                         # The order of metadata keys carries no meaning.
                         key: json.loads(row[key]) if key == "metadata" else row[key]
                         for key in row.keys()  # noqa: SIM118
-                        if key != "user"
+                        # A backup carries no edit times: a sync after a restore
+                        # must not take the restored text for the newer one.
+                        if key not in ("user", "updated_at")
                     }
                     for row in snapshot.rows(table, user[0])
                 ]

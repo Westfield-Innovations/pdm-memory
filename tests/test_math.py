@@ -122,14 +122,18 @@ class TestResolveHalfLife:
 
 
 class TestShapeInference:
-    def test_ephemeral_from_tags(self):
-        assert infer_shape(["user", "busy", "status"]) == "ephemeral"
+    def test_a_tag_states_the_shape(self):
+        assert infer_shape(["user", "Ephemeral "]) == "ephemeral"
+        assert infer_shape(["habit"]) == "behavioral"
+        assert infer_shape(["bio", "structural"]) == "structural"
 
-    def test_behavioral_from_text(self):
-        assert infer_shape(text="user usually writes code in Python") == "behavioral"
-
-    def test_structural_from_text(self):
-        assert infer_shape(text="user was born in Kyiv") == "structural"
+    @pytest.mark.parametrize(
+        "text", ["invoice status page", "she usually writes", "born in Kyiv", "parts from Lviv"]
+    )
+    def test_a_word_in_the_text_or_a_topic_tag_does_not(self, text):
+        assert infer_shape(text=text) is None
+        assert infer_shape(text.split()) is None
+        assert infer_shape(["temporary-works", "structural engineer"]) is None
 
     def test_no_match(self):
         assert infer_shape(["random"]) is None
@@ -165,11 +169,11 @@ class TestHalfLifeForSignature:
         )
         assert hl == pytest.approx(2.0 / 24.0)
 
-    def test_inferred_structural_from_text(self):
-        hl = half_life_for_signature(
-            "insight",
-            text="user was born in Kyiv",
-        )
+    def test_text_keeps_the_domain_half_life(self):
+        assert half_life_for_signature("insight", text="user was born in Kyiv") == 30.0
+
+    def test_inferred_structural_from_tags(self):
+        hl = half_life_for_signature("insight", intent_tags=["bio", "structural"])
         assert math.isinf(hl)
 
     def test_inferred_behavioral_from_tags(self):

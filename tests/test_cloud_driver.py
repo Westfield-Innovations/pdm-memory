@@ -389,13 +389,13 @@ class TestSyncNoDuplicateOnCloudError:
         local.save(sig)
 
         cloud = MagicMock()
-        cloud.get.side_effect = CloudStorageError("down", status_code=503)
-        cloud.save = MagicMock()
+        cloud.list.side_effect = CloudStorageError("down", status_code=503)
 
         report = MemorySync(local=local, cloud=cloud).sync(user="u", direction="push")
         assert report.errors == 1
         assert report.pushed == 0
         cloud.save.assert_not_called()
+        cloud.save_batch.assert_not_called()
         local.close()
 
 

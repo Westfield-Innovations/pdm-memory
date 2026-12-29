@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
-import { buildIntentText } from "./intent";
+import { buildIntentText, summarizeIntent } from "./intent";
 import {
   buildBlockedReceipt,
   buildCompletedReceipt,
@@ -138,7 +138,7 @@ function checkedVerifyResponse(value: unknown): VerifyResponse | null {
   return row as unknown as VerifyResponse;
 }
 
-/** Bind receipt correlation to complete JSON parameters, never the clipped intent. */
+/** Bind receipt correlation to complete JSON parameters, never the clipped summary. */
 function parametersDigest(value: unknown): string | null {
   function ordered(v: unknown): unknown {
     if (v === null || typeof v === "string" || typeof v === "boolean") return v;
@@ -521,7 +521,7 @@ export default definePluginEntry({
       if (event.params?.action === "list") return;
       const explanation = "Guard rules are owner-controlled. Use the authenticated /pdm-guard command.";
       logReceipt(buildBlockedReceipt({
-        timestamp: new Date().toISOString(), proposed_action: buildIntentText(event.toolName, event.params),
+        timestamp: new Date().toISOString(), proposed_action: summarizeIntent(event.toolName, event.params),
         gate_status: "BLOCKED_OWNER_RULE_CHANGE", governing_rules: [], rules_source: rulesFilePath,
         explanation, tool_executed: false, pdm_version: PDM_VERSION,
         openclaw_version: OPENCLAW_VERSION, tool_name: event.toolName,
@@ -547,11 +547,12 @@ export default definePluginEntry({
 
         const params = (toolEvent.params as Record<string, unknown>) ?? {};
         const intent = buildIntentText(toolEvent.toolName, params);
+        const summary = summarizeIntent(toolEvent.toolName, params);
         const timestamp = new Date().toISOString();
 
         function failedCheck(code: string, explanation: string): BeforeToolCallResult | void {
           const pending: PendingReceipt = {
-            timestamp, proposed_action: intent,
+            timestamp, proposed_action: summary,
             gate_status: `${allowFailure ? "UNPROTECTED" : "BLOCKED"}_${code}`,
             governing_rules: goals, rules_source: source,
             explanation: `${explanation} ${allowFailure ? "Owner enabled unprotected failureMode=allow." : "No execution permission granted."}`,
@@ -598,7 +599,7 @@ export default definePluginEntry({
           logReceipt(
             buildBlockedReceipt({
               timestamp,
-              proposed_action: intent,
+              proposed_action: summary,
               gate_status: result.status,
               governing_rules: goals,
               rules_source: source,
@@ -620,7 +621,7 @@ export default definePluginEntry({
 
         enqueuePendingReceipt({
           timestamp,
-          proposed_action: intent,
+          proposed_action: summary,
           gate_status: result.status,
           governing_rules: goals,
           rules_source: source,

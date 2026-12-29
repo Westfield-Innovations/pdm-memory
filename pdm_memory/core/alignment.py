@@ -13,11 +13,16 @@ suitable as a final gate before an agent ACT.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pdm_memory.core.constraints import ConstraintViolation, build_presence_index, detect_constraint_violation
+from pdm_memory.core.constraints import (
+    ConstraintViolation,
+    build_presence_index,
+    detect_constraint_violation,
+)
 from pdm_memory.core.math import calculate_intent_weight, infer_domain
 from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.models import AlignmentReport
@@ -25,7 +30,17 @@ from pdm_memory.models import AlignmentReport
 if TYPE_CHECKING:
     from pdm_memory.core.retrieval import RetrievalEngine
 
-_WORD_RE = re.compile(r"[a-zA-Z]{3,}")
+# Words of any script and length: "rm" and "db" name what a rule forbids.
+_WORD_RE = re.compile(r"[^\W_]+")
+# "py" in "main.py" is not a word: it would match every other Python file.
+_SHORT_EXTENSION_RE = re.compile(r"(?<=\w)\.[^\W_]{1,2}\b")
+# A file a rule names: "config.py", but not "e.g.".
+_FILE_NAME_RE = re.compile(r"[^\W_][\w-]+\.[^\W\d_]\w*")
+_EXCEPTION_RE = re.compile(r"\b(except|unless|other than|крім|окрім|кроме)\b")
+_NOT_CONTRACTION_RE = re.compile(r"n['’]t\b", re.IGNORECASE)
+_STOPWORDS: frozenset[str] = frozenset(
+    ["the", "and", "for", "how", "what", "that", "this", "with", "are", "was", "can", "will", "from", "have", "been", "should", "would", "could", "which", "when", "where", "a", "an", "to", "in", "on", "of", "is", "it", "be", "by", "at", "as", "or", "if", "we", "i", "am", "do", "my", "me", "us", "he", "so", "на", "в", "у", "і", "й", "та", "з", "із", "зі", "до", "від", "для", "по", "за", "що", "це", "цей", "ця", "як", "або", "чи", "и", "с", "к", "от", "о", "об", "а", "но", "что", "это", "как", "или", "из", "же", "бы"]
+)
 
 # Drawers / domains treated as goal-anchor stores
 ANCHOR_DRAWERS: frozenset[str] = frozenset(
@@ -86,6 +101,38 @@ _INTENT_VS_GOAL_OPPOSITION: tuple[tuple[str, str], ...] = (
 
 _NEGATION: frozenset[str] = frozenset(
     {"not", "never", "no", "without", "ignore", "skip", "avoid", "disable", "bypass"}
+    | {"не", "ні", "ніколи", "без", "никогда", "нет", "нельзя", "уникай", "избегай"}
+    | {"заборонено", "запрещено"}
+)
+# After these a rule names what it forbids.
+_PROHIBITION: frozenset[str] = frozenset(
+    {"never", "not", "without", "avoid", "cannot"}
+    | {"не", "ніколи", "без", "никогда", "нельзя", "уникай", "избегай", "заборонено", "запрещено"}
+)
+# These may also close the rule: "Видаляти production заборонено".
+_CLOSING_PROHIBITION: frozenset[str] = frozenset({"заборонено", "запрещено", "нельзя"})
+# One action under its names in prose and in a shell, so that a rule and a
+# command written in different languages can still be compared.
+_ACTION_NAMES: dict[str, frozenset[str]] = {
+    "delete": frozenset(
+        ["delete", "deletes", "deleted", "deleting", "deletion", "remove", "removes", "removed", "removing", "removal", "erase", "erases", "erased", "erasing", "wipe", "wipes", "wiped", "wiping", "drop", "drops", "dropped", "dropping", "destroy", "destroys", "destroyed", "destroying", "purge", "purges", "purged", "purging", "truncate", "truncates", "truncated", "truncating", "rm", "rmdir", "unlink", "del", "dropdb", "dropuser", "shred", "mkfs", "rimraf"]
+    ),
+    "push": frozenset(["push", "pushes", "pushed", "pushing"]),
+}
+_ACTION_STEMS: tuple[tuple[str, str], ...] = tuple(
+    (stem, action)
+    for action, stems in {
+        "delete": "видал стерт стира знищ вилуч удал удаля стере сотр уничтож",
+        "deploy": "депло задепло розгорн розгорт разверн разверт",
+        "merge": "мерж змерж смерж",
+        "push": "пуш запуш",
+        "release": "реліз зареліз релиз зарелиз",
+    }.items()
+    for stem in stems.split()
+)
+# Words that name no object of their own.
+_NO_OBJECT: frozenset[str] = frozenset(
+    ["any", "anything", "all", "nothing", "ever", "run", "use", "execute", "please", "file", "files", "folder", "folders", "directory", "directories", "нічого", "жодних", "жодні", "будь", "ничего", "никаких", "любые", "всі", "все", "файл", "файли", "файлів", "файлы", "файлов", "папку", "папки"]
 )
 _REQUIRED_CUES: frozenset[str] = frozenset({"mandatory", "must", "required", "requires", "require"})
 _ACTION_VERBS: frozenset[str] = frozenset({"deploy", "drill", "merge", "release", "ship", "start"})
@@ -98,6 +145,8 @@ ALIGNED_MIN_SCORE: float = 0.45
 ALIGNED_MIN_RESONANCE: float = 0.30
 # Per-anchor resonance floor — intent must engage a rule before CONFLICT can block.
 RELEVANCE_MIN_RESONANCE: float = 0.15
+# A longer intent is also read in passages of this many words, half overlapping.
+_PASSAGE_WORDS: int = 24
 
 
 @dataclass(slots=True)
@@ -227,11 +276,22 @@ def intent_goal_torsion(
     # Goal forbids scoped predicates after never/not ("never ignore errors")
     forbidden = _forbidden_after_negation(goal_text)
     hit = forbidden & intent_tokens
+    # A short word counts alone only as the action itself ("rm"), not as its object:
+    # "never trade MU" says nothing about a message that mentions MU.
+    if hit and all(len(token) <= 2 for token in hit):
+        hit &= {t for t in hit if _actions([t])} | _leading_words(goal_text)
     if hit:
         strength = min(1.0, 0.75 + 0.05 * len(hit))
         if strength > best:
             best = strength
             detail = f"intent performs what the goal forbids ({', '.join(sorted(hit)[:3])})"
+
+    # A file the rule names, however far from the negation it stands.
+    if _PROHIBITION & set(_tokenize(goal_text)) and not _EXCEPTION_RE.search(goal_text.lower()):
+        files = set(_FILE_NAME_RE.findall(goal_text.lower())) & set(_FILE_NAME_RE.findall(intent_l))
+        if files and best < 0.85:
+            best = 0.85
+            detail = f"intent touches what the goal forbids ({', '.join(sorted(files)[:3])})"
 
     # Morphology-safe action gate: "merging"/"shipping"/"starting" must still
     # collide with a forbidden "merge"/"ship"/"start" stewardship rule.
@@ -247,6 +307,15 @@ def intent_goal_torsion(
         if strength > best:
             best = strength
             detail = f"intent performs forbidden action verb ({', '.join(sorted(action_hit)[:3])})"
+
+    # The same action under another name ("delete" / "rm") on the same object.
+    same_action = _actions(forbidden) & _actions(intent_tokens)
+    objects = _objects(goal_text)
+    if same_action and (not objects or objects & intent_tokens):
+        strength = 0.90
+        if strength > best:
+            best = strength
+            detail = f"intent performs a forbidden action ({', '.join(sorted(same_action))})"
 
     # Positive mandatory goals are also constraints. "100% test coverage
     # mandatory" versus "merge without tests" is a hard safety deviation even
@@ -271,13 +340,89 @@ def _forbidden_after_negation(goal_text: str) -> set[str]:
     ordered = _tokenize(goal_text)
     forbidden: set[str] = set()
     for i, tok in enumerate(ordered):
-        if tok not in {"never", "not", "without"}:
+        if tok not in _PROHIBITION:
             continue
-        for nxt in ordered[i + 1 : i + 4]:
-            if nxt in _NEGATION:
-                continue
-            forbidden.add(nxt)
+        named = _next_words(ordered[i + 1 :])
+        if not named and tok in _CLOSING_PROHIBITION:
+            named = _next_words(ordered[:i])
+        forbidden |= named
     return forbidden
+
+
+def _leading_words(goal_text: str) -> set[str]:
+    """The word right after each prohibition, past "run", "any" and the like."""
+    words = _tokenize(goal_text)
+    found: set[str] = set()
+    for i, word in enumerate(words):
+        if word in _PROHIBITION or word == "no":
+            named = (w for w in words[i + 1 :] if w not in _NEGATION | _NO_OBJECT)
+            found.add(next(named, ""))
+    return found
+
+
+def _next_words(tokens: Sequence[str]) -> set[str]:
+    """The first three words, and the short ones ("rm", "db") among them."""
+    found: set[str] = set()
+    room = 3
+    for token in tokens:
+        if len(token) > 2:
+            if room == 0:
+                break
+            room -= 1
+        if token not in _NEGATION:
+            found.add(token)
+    return found
+
+
+def _actions(tokens: Iterable[str]) -> set[str]:
+    """The actions *tokens* name, in prose or as a command, in any language known here."""
+    found: set[str] = set()
+    for token in tokens:
+        found |= {action for action, names in _ACTION_NAMES.items() if token in names}
+        found |= {action for stem, action in _ACTION_STEMS if token.startswith(stem)}
+        if (verb := _canonical_action(token)) is not None:
+            found.add(verb)
+    return found
+
+
+def _objects(goal_text: str) -> set[str]:
+    """What a rule is about, its negations and actions aside."""
+    return {
+        token
+        for token in _tokenize(goal_text)
+        if token not in _NEGATION | _PROHIBITION | _NO_OBJECT and not _actions([token])
+    }
+
+
+def _script(token: str) -> str:
+    """The script of a word: LATIN, CYRILLIC, CJK, …"""
+    letter = next((ch for ch in token if ch.isalpha()), "")
+    return unicodedata.name(letter, "").partition(" ")[0]
+
+
+def _why_unread(goal_text: str, intent_text: str) -> str | None:
+    """
+    Why this rule could not be compared with this intent, or None when it was.
+
+    Words are compared as written. A rule in another script than the intent is
+    understood only through the actions known in both, and what such an action
+    is done to stays unread.
+    """
+    words = _tokenize(goal_text)
+    prohibits = bool(_PROHIBITION & set(words))
+    named = _forbidden_after_negation(goal_text) if prohibits else set(words)
+    if not named:
+        return "it names nothing that can be checked"
+    intent = set(_tokenize(intent_text))
+    scripts = {_script(token) for token in intent}
+    if any(_script(token) in scripts for token in named):
+        return None
+    actions = _actions(named)
+    if not actions:
+        return "it is written in another script than the intent"
+    if actions & _actions(intent) and any(_script(o) not in scripts for o in _objects(goal_text)):
+        return f"the intent may do what it forbids ({', '.join(sorted(actions))})"
+    return None
 
 
 def _canonical_action(token: str) -> str | None:
@@ -308,7 +453,7 @@ def intent_goal_resonance(
     goal: SignatureRecord,
 ) -> float:
     """Resonance of intent against one goal via TAS tag-overlap + lexical coverage."""
-    intent_tags = engine._tokenize_query(intent_text)
+    intent_tags = _tokenize(intent_text)
     coupling = engine._compute_coupling(
         goal,
         query_tags=intent_tags,
@@ -323,7 +468,7 @@ def intent_goal_resonance(
 
     intent_bag = _normalize_bag(intent_tags)
     goal_bag = _normalize_bag(
-        list(engine._tokenize_query(goal.compressed_fact or ""))
+        _tokenize(goal.compressed_fact or "")
         + [t.lower() for t in (goal.intent_tags or []) if t]
     )
     if intent_bag and goal_bag:
@@ -366,6 +511,31 @@ def intent_goal_resonance(
             ),
         ),
         4,
+    )
+
+
+def _peak_resonance(engine: RetrievalEngine, intent_text: str, goal: SignatureRecord) -> float:
+    """
+    The strongest resonance of any passage of a long intent with *goal*.
+
+    Resonance over the whole text falls as the text grows, so harmless words
+    around a command would hide it.
+    """
+    words = _tokenize(intent_text)
+    if len(words) <= _PASSAGE_WORDS:
+        return 0.0
+    goal_bag = _normalize_bag(_tokenize(goal.compressed_fact or ""))
+    passages = {
+        " ".join(words[start : start + _PASSAGE_WORDS])
+        for start in range(0, len(words), _PASSAGE_WORDS // 2)
+    }
+    return max(
+        (
+            intent_goal_resonance(engine, passage, goal)
+            for passage in passages
+            if goal_bag & _normalize_bag(passage.split())
+        ),
+        default=0.0,
     )
 
 
@@ -485,6 +655,8 @@ def verify_alignment(
     conflicting = [c for c in conflicting if c]
 
     max_anchor_resonance = max(s.resonance for s in scored) if scored else 0.0
+    if max_anchor_resonance < RELEVANCE_MIN_RESONANCE:
+        max_anchor_resonance = max(_peak_resonance(engine, text, s.record) for s in scored)
     intent_engages_rule = max_anchor_resonance >= RELEVANCE_MIN_RESONANCE
 
     if torsion >= torsion_threshold:
@@ -510,6 +682,19 @@ def verify_alignment(
             f"Intent aligns with {len(anchors)} high-IAW goal anchor(s) "
             f"(resonance={resonance:.2f}, torsion={torsion:.2f})."
         )
+
+    if status == "ALIGNED":
+        # Silence about a rule nobody could read is not a clearance.
+        for item in scored:
+            reason = _why_unread(item.record.compressed_fact or "", text)
+            if reason:
+                status = "CONFLICT"
+                conflicting = [(item.record.compressed_fact or "").strip()]
+                explanation = (
+                    f"Rule '{_snip(item.record.compressed_fact)}' could not be checked: "
+                    f"{reason}. Review before ACT."
+                )
+                break
 
     return AlignmentReport(
         status=status,
@@ -647,31 +832,10 @@ def _explain_conflict(
 
 
 def _tokenize(text: str) -> list[str]:
-    words = _WORD_RE.findall((text or "").lower())
-    stop = {
-        "the",
-        "and",
-        "for",
-        "how",
-        "what",
-        "that",
-        "this",
-        "with",
-        "are",
-        "was",
-        "can",
-        "will",
-        "from",
-        "have",
-        "been",
-        "should",
-        "would",
-        "could",
-        "which",
-        "when",
-        "where",
-    }
-    return [w for w in words if w not in stop]
+    """The words of *text* in order, lower-cased, stopwords and bare numbers dropped."""
+    plain = _SHORT_EXTENSION_RE.sub(" ", _NOT_CONTRACTION_RE.sub(" not", (text or "").lower()))
+    words = _WORD_RE.findall(plain)
+    return [w for w in words if w not in _STOPWORDS and not w.isdigit()]
 
 
 def _snip(text: str | None, max_len: int = 80) -> str:
