@@ -410,7 +410,11 @@ class RetrievalEngine:
                 named.add(rec.id)
                 if not shares_words:
                     off_topic.add(rec.id)
-            elif not coupling.is_coupled or not shares_words:
+            elif not shares_words or not (
+                coupling.is_coupled or self._says_a_word(rec, query_tags)
+            ):
+                # A record that says a word of the question stays in, whatever
+                # domain its tags infer.
                 continue
             hit = MemoryHit.from_record(
                 rec,
@@ -679,6 +683,14 @@ class RetrievalEngine:
         if RetrievalEngine._tags_overlap(cue, fact_tokens):
             return 1.0
         return len(fact_tokens & cue) / max(len(fact_tokens | cue), 1)
+
+    @staticmethod
+    def _says_a_word(rec: SignatureRecord, query_tags: Sequence[str]) -> bool:
+        """Whether the text or a tag of *rec* holds one of the cue words whole."""
+        cue = set(query_tags)
+        if cue & {t.lower() for t in (rec.intent_tags or []) if t}:
+            return True
+        return bool(cue & set(RetrievalEngine._cue_words(rec.compressed_fact or "")))
 
     @staticmethod
     def _tags_overlap(cue: set[str], tags: set[str]) -> bool:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix: `recall` dropped a note that says the asked word when its tags inferred
+  another domain, such as "violin" in a note tagged `stock`. A word in the text
+  or tags now keeps it in; a note that shares no word is still dropped.
 - Fix: `heal` merged different facts, such as two people's appointments, and
   dropped a deadline. It now leaves a pair with different dates or entities
   alone (counted in `skipped`), and a merge keeps the deadline, event date,
