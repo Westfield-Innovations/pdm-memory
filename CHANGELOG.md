@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `import_json` into a store whose ids another user already holds counted
+  every row in `errors` with no reason. The result now adds `id_taken` (the row
+  positions) and `reason`, and `pdm-cli import` prints it. Such rows are still
+  refused, never moved or overwritten, and nothing of the other user is shown.
 - Fix: `Memory.ingest` slept 0.2 s between batches of 50 rows even without a
   model client, which was 94% of its time. `BatchProcessor` now pauses by
   default only when the ingester calls a model; a `delay_seconds` you set is

@@ -336,3 +336,22 @@ def test_website_import_reports_positions_in_the_file(mem, tmp_path):
     counts = mem.import_json(str(path))
     assert (counts["saved"], counts["skipped"], counts["errors"]) == (1, 1, 1)
     assert counts["too_long"] == [2]
+
+
+def test_an_import_under_another_user_says_why_its_ids_are_refused(tmp_path):
+    export_path = tmp_path / "backup.json"
+    db = str(tmp_path / "shared.db")
+    with Memory(store=db, user="alice") as alice:
+        first = alice.save("Alice keeps the red folder", tags=["a", "b"], p_magnitude=77)
+        alice.save("Alice pays rent on the 3rd", tags=["c"], p_magnitude=77)
+        alice.export_json(export_path)
+        before = alice._storage.get(first, user="alice").compressed_fact
+    with Memory(store=db, user="bob") as bob:
+        counts = bob.import_json(export_path)
+        assert (counts["saved"], counts["errors"]) == (0, 2)
+        assert counts["id_taken"] == [0, 1]
+        assert "id" in counts["reason"]
+        assert "Alice" not in str(counts)  # nothing of the other user's content
+        assert bob._storage.get(first, user="bob") is None
+    with Memory(store=db, user="alice") as alice:
+        assert alice._storage.get(first, user="alice").compressed_fact == before

@@ -203,6 +203,8 @@ def cmd_import(args: argparse.Namespace) -> None:
         f"skipped={counts['skipped']} errors={counts['errors']} "
         f"format={counts['format']}"
     )
+    if counts.get("reason"):
+        print(counts["reason"])
     if counts.get("not_carried"):
         print(f"Not in this file: {', '.join(counts['not_carried'])}")
 
