@@ -161,7 +161,7 @@ jobs:
         run: >-
           pytest tests/test_recovery_secret.py tests/test_drive_policy.py tests/test_portable_errors.py
           tests/test_portable_driver.py tests/test_portable_store.py tests/test_portable_crash.py
-          tests/test_sqlite_driver.py -q
+          tests/test_sqlite_driver.py -q -n auto
 
   publish:
     name: Publish to PyPI
