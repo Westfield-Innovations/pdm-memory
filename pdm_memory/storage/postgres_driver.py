@@ -126,6 +126,7 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
         self._psycopg = psycopg
         self._dict_row = dict_row
         conn = self._conn()
+        self._lock_setup(conn)
         for statement in SCHEMA_POSTGRES.split(";"):
             stmt = statement.strip()
             if stmt:
@@ -151,6 +152,17 @@ class PostgresDriver(SyncStateMixin, BaseStorage):
             if depth == 0:
                 conn.rollback()
             raise
+
+    @staticmethod
+    def _lock_setup(conn: Any) -> None:
+        """
+        Let one opener at a time change the tables, until its transaction ends.
+
+        Two at once deadlock, or both create the same table. ``DO`` and not
+        ``SELECT``: ``_end_reads`` commits after a lone SELECT, which would
+        release the lock at once.
+        """
+        conn.execute("DO $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('pdm_memory_setup')); END $$")
 
     _MAX_FACT_LOCKS = 256
 

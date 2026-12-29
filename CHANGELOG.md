@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: several programs opening one Postgres store at the same moment could fail
+  with a deadlock or a duplicate table. They now set it up one at a time.
 - Fix: `import_json` into a store whose ids another user already holds counted
   every row in `errors` with no reason. The result now adds `id_taken` (the row
   positions) and `reason`, and `pdm-cli import` prints it. Such rows are still
