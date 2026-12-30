@@ -61,6 +61,10 @@ _STATUS = _word_set(
     "rescheduled delayed requested not never no without"
 )
 _GENERIC = _word_set("time date contact number name place set")
+_ASKS_A_DAY = frozenset({"time", "date", "day"})
+_US = _word_set("i we me us my our")
+_THEM = _word_set("they them their he him his she her")
+_PLACE_WORDS = ("in", "at", "on", "to", "from")
 _WEEKDAYS = _word_set("monday tuesday wednesday thursday friday saturday sunday")
 _MONTHS = _word_set(
     "january february march april may june july august september october "
@@ -78,6 +82,7 @@ class Fact:
     tags: tuple[str, ...]
     created_at: datetime
     in_doubt: bool = False
+    several_records: bool = False  # its value may belong to another record it names
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,7 @@ class QuestionWords:
     kind: str
     kind_word: str
     names: tuple[str, ...]
+    tokens: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,10 +146,10 @@ def _kind_asked(tokens: Sequence[str]) -> tuple[str, str, frozenset[str]]:
     pairs = list(pairwise(tokens))
     if "when" in tokens:
         return "time", "when", frozenset()
-    if "what" in tokens:
-        start = tokens.index("what")
+    if "what" in tokens or "which" in tokens:
+        start = tokens.index("what" if "what" in tokens else "which")
         for word in tokens[start + 1 : start + 6]:
-            if word in ("time", "date"):
+            if word in _ASKS_A_DAY:
                 return "time", word, frozenset()
     for first, second in pairs:
         if first == "how" and second in ("soon", "late"):
@@ -182,7 +188,7 @@ def _names(text: str) -> tuple[str, ...]:
 
 def read_question(question: str) -> QuestionWords:
     """The words a question needs explained, the kind it asks and the names in it."""
-    stripped = strip_record_names(question)
+    stripped = strip_record_names(question, lone_nouns=False)
     tokens = _words(stripped)
     kind, kind_word, used = _kind_asked(tokens)
     words: list[str] = []
@@ -192,7 +198,7 @@ def read_question(question: str) -> QuestionWords:
         words.append(token)
     if words and all(word in _OVERVIEW for word in words):
         words = []
-    return QuestionWords(tuple(words), kind, kind_word, _names(stripped))
+    return QuestionWords(tuple(words), kind, kind_word, _names(stripped), tuple(tokens))
 
 
 # --- Reading a fact -------------------------------------------------------------
@@ -234,16 +240,12 @@ def _kinds_in_text(text: str) -> frozenset[str]:
     if _AMOUNT_RE.search(text):
         kinds.add("amount")
     raw = re.findall(r"[^\W_]+", text)
+    in_place = False  # inside "at Miller Yard": no word of it is a person
     for position, token in enumerate(raw):
         before = raw[position - 1].casefold() if position else ""
         folded = _words(token)
-        if token[0].isupper() and position and folded and before not in (
-            "in",
-            "at",
-            "on",
-            "to",
-            "from",
-        ):
+        in_place = token[0].isupper() and (in_place or before in _PLACE_WORDS)
+        if token[0].isupper() and position and folded and not in_place:
             word = folded[0]
             if word not in _WEEKDAYS and word not in _MONTHS and word not in _RECORD_NOUNS:
                 kinds.add("person")
@@ -265,7 +267,8 @@ def _tagged_kinds(tags: Iterable[str]) -> frozenset[str]:
     )
 
 
-def _kind_seen(fact: Fact, kind: str) -> bool:
+def shows_kind(fact: Fact, kind: str) -> bool:
+    """Whether *fact* holds a value of *kind*, by its ``kind:`` tag or its text."""
     if not kind:
         return True
     tagged = _tagged_kinds(fact.tags)
@@ -291,13 +294,14 @@ def _unexplained(
 ) -> tuple[str, ...]:
     asked = frozenset(question.words)
     explained = set(fact_words)
-    proved = _kind_seen(fact, question.kind)
+    proved = shows_kind(fact, question.kind)
     for wording in wordings:
         if wording.kind == question.kind and wording.words <= asked and wording.means <= fact_words:
             explained.update(wording.words)
-            proved = True
+            # Text can show a time, a place, an amount or a name; it cannot show these.
+            proved = proved or question.kind in ("reason", "way")
     if question.kind == "time" and proved:
-        explained.update(("time", "date"))
+        explained.update(_ASKS_A_DAY)
     missing = tuple(word for word in question.words if word not in explained)
     if missing:
         return missing
@@ -353,16 +357,40 @@ def _row(
     fact_words = _fact_words(fact)
     missing = _unexplained(question, fact, fact_words, wordings)
     odd_status = bool((fact_words & _STATUS) - set(question.words))
-    return _Row(fact, fact_words, missing, _kind_seen(fact, question.kind), odd_status)
+    return _Row(fact, fact_words, missing, shows_kind(fact, question.kind), odd_status)
+
+
+def _sides(tokens: Sequence[str]) -> list[str]:
+    """Who stands first, "us" or "them", when both are named."""
+    sides = ["us" if token in _US else "them" for token in tokens if token in _US | _THEM]
+    return list(dict.fromkeys(sides))
 
 
 def _in_order(question: QuestionWords, row: _Row) -> bool:
-    """Two or more names asked appear in the fact in the order asked."""
+    """The names, the pronouns and from/to stand in the fact the way they were asked."""
+    tokens = _words(row.fact.text)
+    asked, said = _sides(question.tokens), _sides(tokens)
+    if len(asked) == 2 and len(said) == 2 and asked != said:
+        return False
+    if question.kind == "place":
+        ways = [
+            {word for word in ("from", "to") if word in words}
+            for words in (question.tokens, tokens)
+        ]
+        if len(ways[0]) == 1 and ways[1] and not ways[0] & ways[1]:
+            return False
     if len(question.names) < 2:
         return True
-    tokens = _words(row.fact.text)
     places = [tokens.index(name) for name in question.names if name in tokens]
     return places == sorted(places)
+
+
+def _touches(question: QuestionWords, row: _Row) -> bool:
+    """
+    Whether a cancellation, a change or a denial is about what was asked: it
+    explains the words, with or without a value, or it is about the whole record.
+    """
+    return set(row.missing) <= {question.kind_word} or not meaning_of(row.fact) - _STATUS
 
 
 def _newest_first(rows: Iterable[_Row]) -> list[_Row]:
@@ -380,13 +408,17 @@ def decide(
     if not facts:
         return Decision(MISSING, "no_record", (), ())
     rows = [_row(question, fact, wordings) for fact in facts]
-    if not question.words and not question.kind:
+    if not set(question.words) - _ASKS_A_DAY:
         return Decision(UNCLEAR, "overview", _ids(_newest_first(rows)), ())
 
     fits = [
         row
         for row in rows
-        if row.explained and not row.fact.in_doubt and not row.odd_status and _in_order(question, row)
+        if row.explained
+        and not row.fact.in_doubt
+        and not row.fact.several_records
+        and not row.odd_status
+        and _in_order(question, row)
     ]
     if len(fits) == 1:
         fit = fits[0]
@@ -394,8 +426,8 @@ def decide(
             row
             for row in rows
             if row is not fit
-            and row.explained
             and row.odd_status
+            and _touches(question, row)
             and row.fact.created_at.timestamp() > fit.fact.created_at.timestamp()
         ]
         if newer:
@@ -409,6 +441,7 @@ def decide(
         for reason, chosen in (
             ("status_changed", [row for row in explained if row.odd_status]),
             ("in_doubt", [row for row in explained if row.fact.in_doubt]),
+            ("several_records", [row for row in explained if row.fact.several_records]),
             ("direction", explained),
         ):
             if chosen:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from pdm_memory.core.wording import (
     FOUND,
     MISSING,
@@ -151,3 +153,57 @@ def test_meaning_leaves_out_the_value():
     assert meaning_of(fact("Job 7718 is in bay 1.")) == {"bay"}
     assert meaning_of(fact("Job 7718 approval limit is $400.")) == {"approval", "limit"}
     assert meaning_of(fact("Job 7718 callback contact is Lee.")) == {"callback"}
+
+
+# --- Facts that share the words but do not answer ----------------------------------
+
+@pytest.mark.parametrize("text", ["Pickup for job 7718 was cancelled.", "Job 7718 is cancelled."])
+def test_a_newer_cancellation_without_a_time_blocks_the_time(text):
+    decision = ask("When is pickup for 7718?", [fact(PICKUP), fact(text, days=1)])
+    assert (decision.outcome, decision.reason) == (UNCLEAR, "status_changed")
+    assert len(decision.fact_ids) == 2
+
+
+def test_an_unrelated_newer_change_does_not_block():
+    paint = fact("Job 7718 paint color was changed to red.", days=1)
+    decision = ask("When is pickup for 7718?", [fact(PICKUP), paint])
+    assert decision.outcome == FOUND
+
+
+def test_a_wording_does_not_stand_in_for_the_value():
+    driver = fact("Job 7718 pickup driver is Bob.")
+    decision = ask("When are they coming to get 7718?", [driver], [COMING_GET])
+    assert (decision.outcome, decision.unexplained) == (UNCLEAR, ("when",))
+
+
+@pytest.mark.parametrize("question", ["When do we load 7718?", "What time is 7718?", "When is job 7718?"])
+def test_a_question_that_names_no_fact_is_not_answered(question):
+    assert ask(question, [fact(PICKUP)]).outcome == UNCLEAR
+
+
+def test_a_lone_record_noun_is_a_word():
+    decision = ask("When do we load the pickup for 7718?", [fact(PICKUP)])
+    assert (decision.outcome, decision.unexplained) == (UNCLEAR, ("load",))
+
+
+@pytest.mark.parametrize(
+    ("question", "text"),
+    [
+        ("How much do they owe us for 7718?", "Job 7718: we owe them $500."),
+        ("Where was 7718 shipped from?", "Job 7718 shipped to Denver."),
+    ],
+)
+def test_the_other_direction_is_unclear(question, text):
+    assert ask(question, [fact(text)]).reason == "direction"
+
+
+def test_a_place_name_is_not_a_person():
+    washed = fact("Job 7718 washed at Miller Yard Tuesday.")
+    assert ask("Who washed 7718?", [washed]).unexplained == ("who",)
+    assert ask("Where was 7718 washed?", [washed]).outcome == FOUND
+    assert ask("Who washed 7718?", [fact("Job 7718 washed by Miller Yard.")]).outcome == FOUND
+
+
+@pytest.mark.parametrize("question", ["What day is pickup for 7718?", "Which day is pickup for 7718?"])
+def test_a_day_is_a_time(question):
+    assert ask(question, [fact(PICKUP)]).outcome == FOUND

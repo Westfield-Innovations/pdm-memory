@@ -80,7 +80,7 @@ from pdm_memory.core.math import (
     weight_of,
 )
 from pdm_memory.core.reconcile import _utc, carried_state, merged_metadata, why_apart
-from pdm_memory.core.record_ids import asked_ids, is_broad, names_any
+from pdm_memory.core.record_ids import asked_ids, is_broad, names_any, names_record, record_tags
 from pdm_memory.core.retrieval import (
     DEFAULT_DIVERSITY_BIAS,
     THETA_BASE_DEFAULT,
@@ -112,6 +112,7 @@ from pdm_memory.core.wording import (
     is_status_word,
     meaning_of,
     read_question,
+    shows_kind,
     stem_words,
     unexplained_by,
 )
@@ -1070,10 +1071,10 @@ class Memory:
         records: dict[str, SignatureRecord] = {}
         for found in (
             self._storage.list(user=self._user, limit=MAX_FACTS + 1, fact_any=[record_id]),
-            self._storage.list(user=self._user, limit=MAX_FACTS + 1, tag_any=[record_id]),
+            self._storage.list(user=self._user, limit=MAX_FACTS + 1, tag_any=record_tags(record_id)),
         ):
             for rec in found:
-                if names_any(rec.compressed_fact, rec.intent_tags, ids):
+                if names_record(rec.compressed_fact, rec.intent_tags, ids):
                     records.setdefault(rec.id, rec)
         facts = [
             Fact(
@@ -1082,6 +1083,7 @@ class Memory:
                 tuple(rec.intent_tags),
                 _moment(rec),
                 rec.validation_status == REOPENED,
+                bool(asked_ids(rec.compressed_fact) - ids),
             )
             for rec in records.values()
         ]
@@ -1092,8 +1094,12 @@ class Memory:
             return result(UNCLEAR, "too_many_facts", hits), words, wordings, {}
         decision = decide(words, facts, wordings)
         outcome, reason = decision.outcome, decision.reason
-        if outcome == UNCLEAR and reason == "unexplained" and self._left_over_elsewhere(
-            decision.unexplained, ids
+        # A fact of the kind asked may be the one meant, in other words: ask.
+        if (
+            outcome == UNCLEAR
+            and reason == "unexplained"
+            and not (words.kind and any(shows_kind(fact, words.kind) for fact in facts))
+            and self._left_over_elsewhere(decision.unexplained, ids)
         ):
             outcome, reason = MISSING, "fact_missing"
         hits = [self._record_to_hit(records[fact_id]) for fact_id in decision.fact_ids]
@@ -1157,7 +1163,7 @@ class Memory:
                 raise WordingRefused("note_covers_several_facts")
         else:
             meant = frozenset(word for text in means for word in stem_words(text))
-            if not meant or not meant <= set(stem_words(fact.text + " " + " ".join(fact.tags))):
+            if not meant or not meant <= meaning_of(fact):
                 raise WordingRefused("means_not_in_fact")
             if len(meant) > MAX_MEANING_WORDS:
                 raise WordingRefused("wording_too_long")

@@ -246,3 +246,47 @@ def test_a_long_question_is_refused_before_any_read(mem, monkeypatch):
     monkeypatch.setattr(mem._storage, "list", fail)
     with pytest.raises(ValueError):
         mem.ask("When is pickup for 7718? " + "x" * 2_000)
+
+
+# --- Which memories are about the record -------------------------------------------
+
+
+@pytest.fixture
+def shop(tmp_path):
+    with Memory(store=str(tmp_path / "shop.db"), user="shop") as memory:
+        yield memory
+
+
+def test_an_amount_is_not_the_record(shop):
+    shop.save("Job 9001 paid $7718 on Monday", tags=["9001"])
+    asked = shop.ask("When was 7718 paid?")
+    assert (asked.outcome, asked.reason, asked.hits) == ("missing", "no_record", [])
+
+
+def test_a_cancellation_filed_under_a_job_tag_is_read(shop):
+    shop.save("Job 7718 pickup time is 9:00 Tuesday.")
+    shop.save("The pickup was cancelled.", tags=["job-7718"])
+    assert shop.ask("When is pickup for 7718?").reason == "status_changed"
+
+
+def test_a_note_on_two_jobs_is_only_a_candidate(shop):
+    shop.save("7718 costs $180 and 7719 costs $290.")
+    asked = shop.ask("How much does 7718 cost?")
+    assert (asked.outcome, asked.reason, len(asked.hits)) == ("unclear", "several_records", 1)
+
+
+def test_words_said_about_another_job_still_leave_a_question(shop):
+    pickup = shop.save("Job 7718 pickup time is 9:00 Tuesday.")
+    shop.save("Job 7719: they are coming to get parts")
+    question = "When are they coming to get 7718?"
+    assert shop.ask(question).outcome == "unclear"
+    assert shop.confirm_wording(question, pickup).means == ("pickup",)
+
+
+@pytest.mark.parametrize("means", [["is"], ["job"], ["7718", "9:00"], ["Tuesday"]])
+def test_a_meaning_must_say_what_the_fact_is_about(shop, means):
+    pickup = shop.save("Job 7718 pickup time is 9:00 Tuesday.")
+    with pytest.raises(WordingRefused) as refused:
+        shop.confirm_wording("When are they coming to get 7718?", pickup, means=means)
+    assert refused.value.reason == "means_not_in_fact"
+    assert shop.wordings() == []

@@ -90,11 +90,36 @@ def asked_ids(cue: str | None) -> frozenset[str]:
 _NOUN_RE = re.compile(rf"\b{_NOUN}\b", re.IGNORECASE)
 
 
-def strip_record_names(text: str) -> str:
-    """*text* without the records it names: "job 7718", a bare 7718, a lone "job"."""
+_MONEY_RE = re.compile(rf"[$€£₴₽]\s?\d[\d.,]*|(?<!\d)\d+{_AMOUNT}", re.IGNORECASE)
+_TAG_NOUNS = (
+    "job", "order", "invoice", "ticket", "trailer", "truck", "unit", "load", "visit",
+    "shipment", "vehicle", "wo", "po", "inv", "tkt",
+)
+
+
+def strip_record_names(text: str, *, lone_nouns: bool = True) -> str:
+    """
+    *text* without the records it names: "job 7718" and a bare 7718.
+
+    A noun with no number goes too, unless *lone_nouns* is False: in "when do we
+    load the paint" it is a word of its own. A lone "job" always goes.
+    """
     text = _NAMED_RE.sub(" ", text)
     text = _BARE_RE.sub(" ", text)
-    return _NOUN_RE.sub(" ", text)
+    if lone_nouns:
+        return _NOUN_RE.sub(" ", text)
+    return re.sub(r"\bjobs?\b", " ", text, flags=re.IGNORECASE)
+
+
+def names_record(text: str, tags: Collection[str], ids: Collection[str]) -> bool:
+    """:func:`names_any`, without reading an amount ("$7718") as the record."""
+    return names_any(_MONEY_RE.sub(" ", text), tags, ids)
+
+
+def record_tags(record_id: str) -> list[str]:
+    """The tags a record is commonly filed under: "7718", "#7718", "job-7718"."""
+    forms = [f"{noun}{mark}{record_id}" for noun in _TAG_NOUNS for mark in ("-", " ", ":", "_", "")]
+    return [record_id, f"#{record_id}", *forms]
 
 
 def names_any(text: str, tags: Collection[str], ids: Collection[str]) -> bool:
