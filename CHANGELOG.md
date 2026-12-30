@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.2
+
+The entries in bold change what existing code sees. Read them before upgrading.
+
 - New: the connector has `pdm_ask`, `pdm_confirm_wording`, `pdm_wordings` and
   `pdm_forget_wording`, and a cloud store keeps confirmed wordings on the server
   (an older server keeps none: `ask` still works and says `wordings_checked` is
@@ -11,9 +15,6 @@
   otherwise. `confirm_wording`, `wordings` and `forget_wording` keep a wording a
   person confirmed in SQLite and Postgres stores. `recall`, `retrieve` and
   `search` are unchanged. Wordings are not in backups, sync or exports.
-- Changed: an encrypted portable store opened by this version gets the wordings
-  table, and older versions then refuse it. A copy of the store as it was is kept
-  beside it first, as with every store upgrade.
 - Fix: the guard cleared an action that names a forbidden thing in another form:
   "надішли листа клієнту" passed "Ніколи не надсилай листи клієнтам". Ukrainian
   and Russian words are now compared without their endings, and a verb without
@@ -190,7 +191,7 @@
   upgrades its index on open. An older SDK can open an upgraded plain store but may
   return either identity when a name has two types, and it refuses a backup
   holding such a pair.
-- The encrypted store's schema version is now 3. A version 1 store is copied
+- **The encrypted store's schema version is now 4.** A version 1 store is copied
   to `memory.before-1.pdmstore` and upgraded when it is opened. An older SDK
   refuses the upgraded store with `store_newer_than_app`.
 - Cloud ingest sends each name's type.
