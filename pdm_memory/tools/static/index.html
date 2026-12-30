@@ -2067,7 +2067,8 @@
         .on("mouseleave", hideTooltip)
         .on("mousedown", (event) => {
           // Freeze before drag threshold — trackpad wheel starts immediately
-          if (event.button === 0) freezeCamera();
+          // Ctrl+click is the Mac's right click: no drag follows it to unfreeze the camera
+          if (event.button === 0 && !event.ctrlKey) freezeCamera();
         })
         .on("touchstart", () => {
           freezeCamera();

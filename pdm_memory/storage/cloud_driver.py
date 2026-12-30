@@ -536,6 +536,9 @@ class CloudDriver(BaseStorage):
 
         return results
 
+    # The API moves no memory to another drawer, and grades and settles claims itself.
+    takes_drawer_and_verdict = False
+
     @property
     def sync_key(self) -> str:
         return f"cloud:{self._base_url}|{self._auth.account()}"

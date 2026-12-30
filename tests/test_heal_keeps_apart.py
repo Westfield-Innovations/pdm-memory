@@ -25,7 +25,7 @@ def mem(tmp_path):
 
 def _heal(mem):
     return mem.audit_and_heal(
-        torsion_threshold=0.1, auto_reconcile_threshold=0.1, run_decay=False
+        torsion_threshold=0.1, auto_reconcile_threshold=0.1, run_decay=False, merge_conflicts=True
     )
 
 
@@ -143,3 +143,25 @@ def test_facts_linked_to_different_entities_stay_apart(tmp_path):
             )
         summary = _heal(mem)
         assert (summary["reconciled"], summary["skipped"]) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("Allergic to peanuts", "Not allergic to peanuts"),
+        ("Room 12 rent paid 500", "Room 12 rent paid 900"),
+    ],
+)
+def test_contradicting_facts_are_listed_and_both_kept(mem, a, b):
+    tags = ["home", "note", "family"]
+    ids = {mem.save(a, tags=tags, p_magnitude=90), mem.save(b, tags=tags, p_magnitude=60)}
+    summary = mem.audit_and_heal(run_decay=False)
+    assert (summary["reconciled"], summary["skipped"]) == (0, 1)
+    (conflict,) = summary["conflicts"]
+    assert set(conflict["ids"]) == ids and set(conflict["texts"]) == {a, b}
+    assert "1 contradiction left for review" in summary["narrative"]
+    assert {hit.text for hit in mem.list().items} == {a, b}
+
+    allowed = mem.audit_and_heal(run_decay=False, merge_conflicts=True)
+    assert (allowed["reconciled"], allowed["conflicts"]) == (1, [])
+    assert [hit.text for hit in mem.list().items] == [a]

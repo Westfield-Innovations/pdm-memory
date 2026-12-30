@@ -60,7 +60,8 @@ UPDATABLE_COLUMNS: frozenset[str] = frozenset(
 )
 
 # What a sync carries. A write to any of these is an edit, and stamps ``updated_at``. Use, verdict
-# counts and claims are not: they must not make a stale text look newer.
+# counts and claims are not: they must not make a stale text look newer, so a sync copies a
+# verdict apart from the text.
 _EDITED_COLUMNS: frozenset[str] = frozenset(
     {
         "compressed_fact",
@@ -68,6 +69,7 @@ _EDITED_COLUMNS: frozenset[str] = frozenset(
         "t_persistence",
         "phase_privilege",
         "intent_tags",
+        "drawer_domain",
         "t_deadline",
         "t_event_at",
         "urgency_rate",

@@ -261,11 +261,15 @@ class BaseStorage(ABC):
     def drop_sync_state(self, user: str, remote: str, local_ids: Sequence[str]) -> None:
         raise NotImplementedError(f"{type(self).__name__} keeps no sync state")
 
+    #: Whether a stored memory can be given another drawer or a claim's verdict, for a sync.
+    takes_drawer_and_verdict: bool = True
+
     def overwrite(self, memory_id: str, sig: SignatureRecord, user: str = "default") -> None:
         """Give the row *memory_id*, deleted or not, the content of *sig*, for a sync."""
         fields: dict[str, Any] = {
             "intent_tags": list(sig.intent_tags or []),
             "domain": sig.domain,
+            "drawer_domain": sig.drawer_domain,
             "p_magnitude": sig.p_magnitude,
             "t_persistence": sig.t_persistence,
             "phase_privilege": sig.phase_privilege,

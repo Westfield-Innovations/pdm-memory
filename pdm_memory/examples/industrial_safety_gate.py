@@ -150,6 +150,7 @@ def main() -> int:
             torsion_threshold=0.5,
             auto_reconcile_threshold=0.85,
             run_decay=True,
+            merge_conflicts=True,
         )
         print(f"  scanned_pairs = {summary['scanned_pairs']}")
         print(f"  reconciled    = {summary['reconciled']}")

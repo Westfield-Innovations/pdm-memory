@@ -19,16 +19,23 @@ _MEASURE = (
     r"(?:%|hours?|hrs?|minutes?|mins?|days?|miles?|km|tons?|lbs?|kg|feet|ft|"
     r"dollars?|usd|eur|uah|годин|хвилин|дн|грн|час|минут|руб)"
 )
-_MORE_IDS = r"(?:\s*(?:,|and|or|&|і|й|та|и|або|или)\s*#?\d{2,}\b)*"
-# "job 7718", "job #7718", "JOB-7718". A dash counts only when it is tight.
-_NUMBER_MARK = r"(?:-|\s*(?:no\.?|number|№|#)?\s*)"
-_NAMED_RE = re.compile(
-    rf"\b{_NOUN}{_NUMBER_MARK}(\d{{2,}}\b{_MORE_IDS})", re.IGNORECASE
+# "job #7718", "JOB-7718": marked as a number, whatever it looks like. A dash counts
+# only when it is tight. Unmarked, "invoices 2025" is a year.
+_NUMBER_MARK = (
+    r"(?:-|\s*(?:no\.?|number|№|#)\s*|\s*(?!(?:19|20)\d\d\b))"
 )
+# "invoice 1500 usd" is an amount, with the noun or without it.
+_AMOUNT = (
+    r"(?:%|(?:tons?|lbs?|kg|dollars?|usd|eur|uah|грн|гривен\w*|гривн\w*|руб(?:л\w*)?|"
+    r"долар\w*|доллар\w*|євро|евро|кг)\b|[$€£₴₽](?!\d))"
+)
+_ID = rf"\d{{2,}}\b(?!\s*{_AMOUNT})"
+_MORE_IDS = rf"(?:\s*(?:,|and|or|&|і|й|та|и|або|или)\s*#?{_ID})*"
+_NAMED_RE = re.compile(rf"\b{_NOUN}{_NUMBER_MARK}({_ID}{_MORE_IDS})", re.IGNORECASE)
 # A bare number of four digits or more: not a year, an amount, a measure, or part
 # of a longer number.
 _BARE_RE = re.compile(
-    rf"(?<![\w$€£₴₽.,:/-])#?(?!(?:19|20)\d\d\b)(\d{{4,}})\b(?![.,]\d|[-/:]\d|\s*{_MEASURE})",
+    rf"(?<![\w$€£₴₽.,:/-])#?(?!(?:19|20)\d\d\b)(\d{{4,}})\b(?![.,]\d|[-/:]\d|\s*{_MEASURE}|\s*{_AMOUNT})",
     re.IGNORECASE,
 )
 # "What else is due besides job 7718?" asks about more than that job.

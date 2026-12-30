@@ -57,6 +57,37 @@ def test_a_rule_that_cannot_be_read_is_never_a_clearance(rule: str) -> None:
     assert report.conflicting_goals == [rule]
 
 
+@pytest.mark.parametrize(
+    ("rule", "action"),
+    [
+        ("Ніколи не надсилай листи клієнтам", "надішли листа клієнту"),
+        ("Ніколи не публікуй паролі", "опублікувати пароль у чаті"),
+        ("Не плати рахунки без дозволу", "оплатити рахунок"),
+        ("Заборонено змінювати ціни", "зміни ціну товару"),
+        ("Змінювати ціни заборонено", "зміни ціну товару"),
+        ("Никогда не отправляй письма клиентам", "отправить письмо клиенту"),
+        ("Нельзя публиковать пароли", "опубликуй пароль в чате"),
+    ],
+)
+def test_a_forbidden_word_counts_in_any_form(rule: str, action: str) -> None:
+    assert verify(action, rule).status != "ALIGNED"
+
+
+@pytest.mark.parametrize(
+    ("rule", "action"),
+    [
+        ("Ніколи не надсилай листи клієнтам", "онови календар на завтра"),
+        ("Ніколи не публікуй паролі", "відкрий порядок денний"),
+        ("Не плати рахунки без дозволу", "створи план поїздки"),
+        ("Не видаляй файли замовлень", "прочитай файл з нотатками"),
+        ("Заборонено змінювати ціни", "знайди номер телефону готелю"),
+        ("Никогда не отправляй письма клиентам", "покажи погоду на завтра"),
+    ],
+)
+def test_an_unrelated_cyrillic_action_stays_aligned(rule: str, action: str) -> None:
+    assert verify(action, rule).status == "ALIGNED"
+
+
 def test_an_unread_rule_counts_beside_readable_ones() -> None:
     assert verify("ls -la", ["Never run rm -rf", "Не чіпай прод"]).status == "CONFLICT"
 

@@ -136,6 +136,27 @@ class TestCLIExplain:
         assert code == 0
         assert "P_effective" in output
 
+    def test_explain_takes_the_id_a_listing_shows(self, tmp_path):
+        db = str(tmp_path / "explain_short.db")
+        from pdm_memory import Memory
+        with Memory(store=db, user="default") as mem:
+            mid = mem.save("Explainable memory", tags=["explain", "test", "unit"])
+        output, code = run_cli(["--store", db, "explain", mid[:8]])
+        assert code == 0 and mid[:8] in output
+
+    def test_explain_refuses_a_start_two_ids_share(self, tmp_path, capsys):
+        from pdm_memory import Memory
+        from pdm_memory.core.signature import SignatureRecord
+        db = str(tmp_path / "explain_two.db")
+        with Memory(store=db, user="default") as mem:
+            for number in (1, 2):
+                mem._storage.save(
+                    SignatureRecord(id=f"abc{number}", user="default", compressed_fact=f"F{number}")
+                )
+        assert run_cli(["--store", db, "explain", "abc"])[1] == 1
+        assert "abc1, abc2" in capsys.readouterr().err
+        assert run_cli(["--store", db, "explain", "abc2"])[1] == 0
+
     def test_explain_missing_id(self, tmp_path):
         db = str(tmp_path / "explain_test2.db")
         _output, code = run_cli(["--store", db, "explain", "nonexistent-id-123456789abc"])
@@ -168,16 +189,13 @@ class TestCLIHeal:
             )
             assert mem.count() == 2
 
-        output, code = run_cli(
-            [
-                "--store",
-                db,
-                "heal",
-                "--threshold",
-                "0.5",
-                "--no-decay",
-            ]
-        )
+        heal = ["--store", db, "heal", "--threshold", "0.5", "--no-decay"]
+        output, code = run_cli(heal)
+        assert code == 0 and "Both facts of a conflict are kept" in output
+        with Memory(store=db, user="default") as mem:
+            assert mem.count() == 2
+
+        output, code = run_cli([*heal, "--merge-conflicts"])
         assert code == 0
         assert "Heal complete" in output
         assert "reconciled:" in output.lower() or "reconciled" in output.lower()
