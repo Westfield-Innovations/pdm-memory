@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New: the connector has `pdm_ask`, `pdm_confirm_wording`, `pdm_wordings` and
+  `pdm_forget_wording`, and a cloud store keeps confirmed wordings on the server
+  (an older server keeps none: `ask` still works and says `wordings_checked` is
+  false). `pdm_recall` is unchanged.
+- New: `Memory.ask(question)` answers a question about one record only when one
+  fact explains all of it, and returns the candidates and the unexplained words
+  otherwise. `confirm_wording`, `wordings` and `forget_wording` keep a wording a
+  person confirmed in SQLite and Postgres stores. `recall`, `retrieve` and
+  `search` are unchanged. Wordings are not in backups, sync or exports.
+- Changed: an encrypted portable store opened by this version gets the wordings
+  table, and older versions then refuse it. A copy of the store as it was is kept
+  beside it first, as with every store upgrade.
 - Fix: the guard cleared an action that names a forbidden thing in another form:
   "надішли листа клієнту" passed "Ніколи не надсилай листи клієнтам". Ukrainian
   and Russian words are now compared without their endings, and a verb without

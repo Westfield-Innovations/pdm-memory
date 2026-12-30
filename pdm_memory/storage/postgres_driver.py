@@ -52,6 +52,7 @@ from pdm_memory.storage.schema import (
     write_tags,
 )
 from pdm_memory.storage.sync_state import SyncStateMixin
+from pdm_memory.storage.wordings import WordingsMixin
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ def _key_taken(exc: Exception) -> bool:
     return getattr(diag, "constraint_name", None) == _KEY_INDEX
 
 
-class PostgresDriver(SyncStateMixin, BaseStorage):
+class PostgresDriver(SyncStateMixin, WordingsMixin, BaseStorage):
     _SYNC_PLACEHOLDER = "%s"
     _SYNC_USER_COLUMN = '"user"'
     _CHUNK_SIZE = 500

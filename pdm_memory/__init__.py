@@ -33,6 +33,8 @@ from pdm_memory.core.signature import (
     DrawerInfo,
     MemoryHit,
 )
+from pdm_memory.core.wording import AskResult, WordingRefused
+from pdm_memory.storage.base import StoredWording
 from pdm_memory.filters import FilterRefused, FilterVerdict, NounProbeFilter, SaveFilter
 from pdm_memory.memory import Memory
 from pdm_memory.cloud_ledgers import CloudLedgers
@@ -76,6 +78,9 @@ __all__ = [
     "MAX_TEXT_LENGTH",
     "TextTooLong",
     "ActionReceipt",
+    "AskResult",
+    "StoredWording",
+    "WordingRefused",
     "AlignmentReport",
     "BoundaryCard",
     "BranchError",

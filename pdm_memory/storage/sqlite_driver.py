@@ -60,6 +60,7 @@ from pdm_memory.storage.schema import (
 )
 from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.sync_state import SyncStateMixin
+from pdm_memory.storage.wordings import WordingsMixin
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +139,7 @@ def _parse_dt(s: str | None) -> datetime | None:
         return None
 
 
-class SQLiteDriver(SyncStateMixin, BaseStorage):
+class SQLiteDriver(SyncStateMixin, WordingsMixin, BaseStorage):
     """
     SQLite-backed PDM storage.  Thread-safe (one connection per thread).
 

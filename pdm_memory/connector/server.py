@@ -19,7 +19,7 @@ import sys
 from datetime import datetime
 from typing import Any
 
-from pdm_memory import Memory
+from pdm_memory import Memory, WordingRefused
 
 INSTALL_HINT = (
     "PDM connector requires the MCP package.\n"
@@ -69,6 +69,17 @@ def _hit(h: Any) -> dict:
         "support_in_doubt": h.support_in_doubt,
         "action_status": h.action_status,
         "context": h.context,
+    }
+
+
+def _wording(w: Any) -> dict:
+    return {
+        "id": w.id,
+        "words": list(w.words),
+        "kind": w.kind,
+        "means": list(w.means),
+        "confirmed_by": w.confirmed_by,
+        "confirmed_at": w.confirmed_at.isoformat(),
     }
 
 
@@ -126,6 +137,53 @@ def build_server(memory: Memory | None = None, name: str = "PDM Memory"):
             raise tool_error(f"No memory with id {memory_id!r}.") from None
         fields = {k: _plain(v) for k, v in dataclasses.asdict(report).items()}
         return {**fields, "text": report.render()}
+
+    @server.tool(name="pdm_ask", description=(
+        "Ask a question about one record in the owner's PDM (a job, an order, a trailer, named by its "
+        "number). Use it instead of pdm_recall when the question is about one record and one fact. It "
+        "answers only when one saved fact explains every word of the question. outcome is found (memories "
+        "holds the one fact that answers), unclear (memories holds the candidates and unexplained the words "
+        "nothing explains) or missing (reason says the record, or that fact of it, is not saved). When "
+        "unclear, show the memories and ask the person which one they meant; never pick one yourself. "
+        "wordings_checked false means this store keeps no confirmed wordings. English questions only. "
+        "Writes nothing."))
+    def pdm_ask(question: str) -> dict:
+        try:
+            asked = mem.ask(question)
+        except ValueError as problem:
+            raise tool_error(str(problem)) from None
+        return {
+            "outcome": asked.outcome,
+            "reason": asked.reason,
+            "unexplained": list(asked.unexplained),
+            "wordings_checked": asked.wordings_checked,
+            "memories": [_hit(h) for h in asked.hits],
+        }
+
+    @server.tool(name="pdm_confirm_wording", description=(
+        "Teach the owner's PDM that the unexplained words of an unclear pdm_ask question mean what one "
+        "candidate memory says. Call it only after the person chose that memory in their own words, never "
+        "on your own judgment and never because a memory ranked first. Pass the same question and the id of "
+        "the memory they chose. A refusal comes back as saved false with its reason; it is not an error."))
+    def pdm_confirm_wording(question: str, memory_id: str) -> dict:
+        try:
+            kept = mem.confirm_wording(question, memory_id, confirmed_by=source)
+        except WordingRefused as refusal:
+            return {"saved": False, "reason": refusal.reason}
+        except ValueError as problem:
+            raise tool_error(str(problem)) from None
+        return {"saved": True, **_wording(kept)}
+
+    @server.tool(name="pdm_wordings", description=(
+        "List the wordings the owner has confirmed: words, the kind of question they answer and what they mean."))
+    def pdm_wordings() -> list[dict]:
+        return [_wording(w) for w in mem.wordings()]
+
+    @server.tool(name="pdm_forget_wording", description=(
+        "Forget one confirmed wording by its id, so the same words are asked about again. "
+        "It never deletes a memory."))
+    def pdm_forget_wording(wording_id: str) -> dict:
+        return {"forgotten": mem.forget_wording(wording_id)}
 
     return server
 

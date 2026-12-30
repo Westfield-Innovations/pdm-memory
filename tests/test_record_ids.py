@@ -242,3 +242,11 @@ def test_a_local_scan_resumes_like_a_filtered_one(mem, monkeypatch):
         "pickup for trailer 7718", budget=2, k=5, continuation=first.continuation
     )
     assert len({hit.id for hit in first.hits + second.hits}) == 4
+
+
+def test_strip_record_names_leaves_the_other_words():
+    from pdm_memory.core.record_ids import strip_record_names
+
+    assert strip_record_names("When is pickup for job 7718?").split() == ["When", "is", "pickup", "for", "?"]
+    assert "7718" not in strip_record_names("When are they coming to get 7718?")
+    assert strip_record_names("Job 7718 pickup at 8:00").split() == ["pickup", "at", "8:00"]
