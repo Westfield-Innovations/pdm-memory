@@ -9,6 +9,9 @@
 - Fix: a year or an amount after a record noun ("invoices 2025", "invoice 1500
   usd", "рахунки 2025 року") was read as a record id and hid every other record.
   "invoice #2025" and "JOB-2025" are still ids.
+- Fix: a date, a time or a span after a record noun ("orders 12 January",
+  "visit 10:30", "orders 30 days late") was read the same way, and so were
+  "15 000 usd", "1500 тис грн", euros, pounds and zloty. "order #12" is still an id.
 - Changed: `audit_and_heal` and `pdm-cli heal` no longer drop one of two facts
   that contradict each other, such as "paid 500" and "paid 900". Both stay and
   are listed in `conflicts`. `merge_conflicts=True` (`--merge-conflicts`) merges
