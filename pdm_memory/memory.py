@@ -129,6 +129,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Kinds of torsion where the two facts say different things, so one of them is lost in a merge.
+_CONTRADICTIONS = frozenset({"factual", "polarity", "attribute_clash", "entity_exclusion"})
+
 # How many of the rows one touch used get coaccess links: the best-matching.
 COACCESS_PER_TOUCH = 5
 # Candidates a retrieve weighs exactly, unless the caller sets its budget.
@@ -1974,6 +1977,7 @@ class Memory:
         dry_run: bool = False,
         drawer: str | None = None,
         limit: int = 10_000,
+        merge_conflicts: bool = False,
     ) -> dict[str, Any]:
         """
         Full-store self-maintenance: torsion scan, auto-reconcile, silent count.
@@ -1983,11 +1987,16 @@ class Memory:
            (default ``0.85``), highest score first; overlapping IDs skipped.
            A pair with different dates or about different entities is never
            merged here: it is counted in ``skipped`` and left as it was.
+           A pair that contradicts itself ("paid 500" / "paid 900", "allergic" /
+           "not allergic") may be two true facts, or the wrong one may weigh
+           more. It is left as it was too, and listed in ``conflicts``, unless
+           ``merge_conflicts`` is set: then the fact with the higher pressure stays.
         3. Optional count of the silent set (nothing is deleted).
 
         Returns:
             Dict with ``scanned_pairs``, ``reconciled``, ``skipped``,
-            ``reconciled_ids``, ``decay``, ``narrative``, ``dry_run``.
+            ``reconciled_ids``, ``conflicts``, ``decay``, ``narrative``,
+            ``dry_run``. Each of ``conflicts`` has ``ids``, ``texts`` and ``kind``.
         """
         reports = self.detect_torsion(
             drawer=drawer,
@@ -2007,6 +2016,7 @@ class Memory:
         reconciled_drawers: list[str] = []
         reconciled_kinds: list[str] = []
         consumed: set[str] = set()
+        conflicts: builtins.list[dict[str, Any]] = []
 
         # Prefetch all records needed by the reconcile loop in one bulk query
         # (2*N get() calls → 1 get_many() call regardless of candidate count).
@@ -2035,6 +2045,17 @@ class Memory:
                 apart = "different linked entities"
             if apart:
                 logger.info("[PDM] audit_and_heal keeps %s and %s: %s", a_id[:8], b_id[:8], apart)
+                skipped += 1
+                continue
+
+            if not merge_conflicts and report.conflict_kind in _CONTRADICTIONS:
+                conflicts.append(
+                    {
+                        "ids": [a_id, b_id],
+                        "texts": [report.signature_a_text, report.signature_b_text],
+                        "kind": report.conflict_kind,
+                    }
+                )
                 skipped += 1
                 continue
 
@@ -2084,6 +2105,7 @@ class Memory:
             drawers=reconciled_drawers,
             kinds=reconciled_kinds,
             decay=decay_counts,
+            conflicts=len(conflicts),
         )
         summary = {
             "scanned_pairs": len(reports),
@@ -2091,6 +2113,7 @@ class Memory:
             "reconciled": reconciled,
             "skipped": skipped,
             "reconciled_ids": reconciled_ids,
+            "conflicts": conflicts,
             "decay": decay_counts,
             "narrative": narrative,
             "dry_run": dry_run,
@@ -2105,6 +2128,7 @@ class Memory:
         drawers: list[str],
         kinds: list[str],
         decay: dict[str, int] | None,
+        conflicts: int = 0,
     ) -> str:
         """Human-readable heal summary for agents / CLI / ops dashboards."""
         parts: list[str] = []
@@ -2120,8 +2144,11 @@ class Memory:
                 kind = "mixed"
             noun = "contradiction" if reconciled == 1 else "contradictions"
             parts.append(f"Detected and resolved {reconciled} {kind} {noun} in '{drawer}'.")
-        else:
+        elif not conflicts:
             parts.append("No high-confidence torsion pairs required reconciliation.")
+        if conflicts:
+            noun = "contradiction" if conflicts == 1 else "contradictions"
+            parts.append(f"{conflicts} {noun} left for review; both facts are kept.")
 
         if decay is not None:
             silent = int(decay.get("silent", 0) or 0)

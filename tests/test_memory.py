@@ -296,6 +296,7 @@ class TestAuditAndHeal:
             torsion_threshold=0.5,
             auto_reconcile_threshold=0.85,
             run_decay=False,
+            merge_conflicts=True,
         )
         assert summary["scanned_pairs"] >= 1
         assert summary["reconciled"] == 1
@@ -332,6 +333,7 @@ class TestAuditAndHeal:
             torsion_threshold=0.5,
             auto_reconcile_threshold=0.85,
             run_decay=False,
+            merge_conflicts=True,
             dry_run=True,
         )
         assert summary["dry_run"] is True
@@ -373,6 +375,7 @@ class TestAuditAndHeal:
             torsion_threshold=0.5,
             auto_reconcile_threshold=0.85,
             run_decay=False,
+            merge_conflicts=True,
             dry_run=True,
         )
 

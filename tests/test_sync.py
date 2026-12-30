@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from pdm_memory import Memory
+from pdm_memory import Claim, Memory
 from pdm_memory.auth.jwt_handler import JWTAuth
 from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.storage.cloud_driver import _API_PATCHABLE_FIELDS, CloudDriver
@@ -318,3 +318,79 @@ def test_an_older_database_gains_the_column_and_table(tmp_path):
 def test_an_unknown_direction_is_refused(mem, far):
     with pytest.raises(ValueError, match="direction"):
         _sync(mem, far, "sideways")
+
+
+def test_a_changed_drawer_moves_between_own_stores(mem, tmp_path):
+    far = SQLiteDriver(str(tmp_path / "far.db"))
+    mid = mem.save("Meeting on Monday", tags=TAGS, drawer="work")
+    _sync(mem, far)
+    mem.update(mid, drawer="archive")
+    assert _counts(_sync(mem, far)) == (1, 0, 0, 0)
+    assert _only(far).drawer_domain == "archive"
+    far.update(mid, user=USER, drawer_domain="team")
+    assert _counts(_sync(mem, far)) == (0, 1, 0, 0)
+    assert _only(mem._storage).drawer_domain == "team"
+    assert _counts(_sync(mem, far)) == (0, 0, 0, 0)
+    far.close()
+
+
+def test_the_cloud_keeps_its_drawer_and_does_not_undo_ours(mem):
+    far = FakeCompanion()
+    mid = mem.save("Meeting on Monday", tags=TAGS, drawer="work")
+    _sync(mem, far)
+    mem.update(mid, drawer="archive")
+    assert _counts(_sync(mem, far)) == (0, 0, 0, 0)
+    far.update(_only(far).id, user=USER, compressed_fact="Meeting on Friday")
+    assert _sync(mem, far).pulled == 1
+    assert _only(mem._storage).drawer_domain == "archive"
+
+
+def _claim(mem, **kwargs):
+    due = datetime.now(tz=timezone.utc) + timedelta(days=1)
+    mid = mem.save("Rain by tomorrow", tags=TAGS, claim=Claim("occurs", due, **kwargs))
+    return mid, due
+
+
+def _verdict(side):
+    rec = _only(side)
+    return (rec.verdict, rec.outcome, rec.validation_prediction_correct,
+            rec.validation_prediction_total)
+
+
+def test_a_verdict_moves_once_and_leaves_an_edit_alone(mem, tmp_path):
+    far = SQLiteDriver(str(tmp_path / "far.db"))
+    mid, _ = _claim(mem)
+    _sync(mem, far)
+    far.update(mid, user=USER, compressed_fact="Rain by tomorrow evening")
+    mem.validate_claim(mid, "occurred")
+    report = _sync(mem, far)
+    assert report.errors == 0 and report.conflicts_resolved == 0
+    for side in (mem._storage, far):
+        assert _verdict(side) == ("on_time", "occurred", 1, 1)
+        assert _texts(side) == ["Rain by tomorrow evening"]
+    assert _counts(_sync(mem, far)) == (0, 0, 0, 0)
+    far.close()
+
+
+def test_a_settled_claim_alone_is_carried_and_counted(mem, tmp_path):
+    far = SQLiteDriver(str(tmp_path / "far.db"))
+    _, due = _claim(mem, outcome_source="feed")
+    _sync(mem, far)
+    mem.settle_due_claims(now=due + timedelta(days=1))
+    assert _counts(_sync(mem, far, "pull")) == (0, 0, 0, 0)  # nothing to bring back
+    assert _verdict(mem._storage)[0] == "not_by_due"
+    assert _counts(_sync(mem, far)) == (1, 0, 0, 0)
+    assert _verdict(far) == ("not_by_due", "", 0, 1)
+    assert _counts(_sync(mem, far)) == (0, 0, 0, 0)
+    far.close()
+
+
+def test_an_observed_outcome_beats_a_later_settlement(mem, tmp_path):
+    far = SQLiteDriver(str(tmp_path / "far.db"))
+    mid, due = _claim(mem, outcome_source="feed")
+    _sync(mem, far)
+    with Memory(storage=far, user=USER) as other:
+        other.validate_claim(mid, "occurred")
+        mem.settle_due_claims(now=due + timedelta(days=1))
+        assert _counts(_sync(mem, far)) == (0, 1, 0, 0)
+        assert _verdict(mem._storage) == _verdict(far) == ("on_time", "occurred", 1, 1)

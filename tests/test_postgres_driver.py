@@ -285,9 +285,9 @@ class TestPostgresDriverUpdateBatch:
             (55.0, 9, "sig-2", "alice"),
         ]
         assert second_sql == (
-            'UPDATE pdm_signatures SET drawer_domain = %s WHERE id = %s AND "user" = %s RETURNING id'
+            'UPDATE pdm_signatures SET drawer_domain = %s, updated_at = %s WHERE id = %s AND "user" = %s RETURNING id'
         )
-        assert second_rows == [("licenses", "sig-3", "alice")]
+        assert [(row[0], *row[2:]) for row in second_rows] == [("licenses", "sig-3", "alice")]
         assert ("BEGIN", []) in conn.calls
         assert conn.commits == 1
         assert conn.rollbacks == 0

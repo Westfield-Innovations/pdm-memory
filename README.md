@@ -614,7 +614,10 @@ report = local_mem.sync(direction="bidirectional", token="eyJ...")
 ```
 
 Edits and deletions travel both ways, and the whole store is read, page by page.
-Use, verdicts and a changed drawer alone are not edits and do not travel.
+How often a memory was used does not travel. A changed drawer and the verdict of a
+claim travel only between two stores of your own (`MemorySync(local=..., cloud=...)`
+with two local drivers): the cloud API moves no memory to another drawer, and it
+settles claims itself. Report an outcome to the cloud with `validate_claim`.
 
 ### JWT Token Handling
 
@@ -1272,6 +1275,11 @@ pdm-cli stats --store ./my_app.db
 
 # Store-free GAA — no .db required
 pdm-cli verify "ignore errors and ship" --goal "never ignore production errors"
+
+# Merge a fact told twice, and list the facts that contradict each other.
+# Both sides of a contradiction are kept; --merge-conflicts keeps the stronger one.
+pdm-cli heal --store ./my_app.db --dry-run
+pdm-cli heal --store ./my_app.db
 
 # List drawers (categories)
 pdm-cli drawers --store ./my_app.db

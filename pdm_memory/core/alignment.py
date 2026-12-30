@@ -16,6 +16,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from os.path import commonprefix
 from typing import TYPE_CHECKING
 
 from pdm_memory.core.constraints import (
@@ -134,6 +135,17 @@ _ACTION_STEMS: tuple[tuple[str, str], ...] = tuple(
 _NO_OBJECT: frozenset[str] = frozenset(
     ["any", "anything", "all", "nothing", "ever", "run", "use", "execute", "please", "file", "files", "folder", "folders", "directory", "directories", "нічого", "жодних", "жодні", "будь", "ничего", "никаких", "любые", "всі", "все", "файл", "файли", "файлів", "файлы", "файлов", "папку", "папки"]
 )
+# Endings of Ukrainian and Russian nouns, adjectives and verbs. Two words with one
+# beginning that differ only here are one word: "листи" / "листа", "ціни" / "ціну".
+_CYRILLIC_ENDINGS: frozenset[str] = frozenset(
+    ["а", "я", "о", "е", "є", "и", "і", "ї", "ы", "у", "ю", "ь", "й", "ий", "ій", "ый", "ой", "ей", "ая", "яя", "ое", "ее", "ые", "ие", "ої", "єї", "ою", "ею", "єю", "ём", "ем", "єм", "ом", "ам", "ям", "ами", "ями", "ах", "ях", "ів", "їв", "ов", "ев", "єв", "ок", "ек", "ка", "ки", "ку", "кою", "кам", "ками", "ках", "ць", "ого", "его", "ому", "ему", "им", "ім", "их", "іх", "ых", "ими", "ыми", "ну", "ни", "на", "ти", "ть", "ати", "ать", "яти", "ять", "ити", "іть", "ить", "ыть", "увати", "ювати", "овати", "овать", "евать", "ювать", "уйте", "юйте", "уй", "юй", "ай", "яй", "айте", "яйте", "йте", "іте", "ите", "ляй", "ляти", "лять", "ляйте", "лю", "ує", "ює", "ует", "юет", "ають", "яють", "ают", "яют", "ують", "юють", "уют", "юют", "ав", "ив", "яв", "ала", "ила", "али", "или", "ено", "ання", "ення", "ание", "ение", "ування", "ювання", "ование", "івати", "ивать", "ывать", "ивай", "ывай", "івай", "ня", ""]
+)
+# A prefix that turns a verb into its finished form: "публікувати" / "опублікувати".
+_CYRILLIC_PREFIXES: tuple[str, ...] = (
+    "роз", "раз", "рас", "про", "при", "пере", "від", "вы", "ви", "за", "на", "по", "об",
+    "от", "із", "из", "о", "з", "с", "у",
+)
+_CYRILLIC_WORD_RE = re.compile(r"[а-яёіїєґ]{3,}")
 _REQUIRED_CUES: frozenset[str] = frozenset({"mandatory", "must", "required", "requires", "require"})
 _ACTION_VERBS: frozenset[str] = frozenset({"deploy", "drill", "merge", "release", "ship", "start"})
 
@@ -286,6 +298,11 @@ def intent_goal_torsion(
             best = strength
             detail = f"intent performs what the goal forbids ({', '.join(sorted(hit)[:3])})"
 
+    # The same word in another form: a rule on "листи клієнтам" covers "листа клієнту".
+    if best < 0.80 and (forms := _other_forms(forbidden, intent_tokens)):
+        best = 0.80
+        detail = f"intent names what the goal forbids in another form ({', '.join(forms[:3])})"
+
     # A file the rule names, however far from the negation it stands.
     if _PROHIBITION & set(_tokenize(goal_text)) and not _EXCEPTION_RE.search(goal_text.lower()):
         files = set(_FILE_NAME_RE.findall(goal_text.lower())) & set(_FILE_NAME_RE.findall(intent_l))
@@ -347,6 +364,36 @@ def _forbidden_after_negation(goal_text: str) -> set[str]:
             named = _next_words(ordered[:i])
         forbidden |= named
     return forbidden
+
+
+def _other_forms(forbidden: Iterable[str], intent: Iterable[str]) -> list[str]:
+    """The Cyrillic words of *intent* that are a forbidden word in another form."""
+    skip = _NEGATION | _PROHIBITION | _NO_OBJECT
+    named = [w for w in forbidden if w not in skip and _CYRILLIC_WORD_RE.fullmatch(w)]
+    if not named:
+        return []
+    said = (w for w in intent if w not in skip and _CYRILLIC_WORD_RE.fullmatch(w))
+    return sorted(w for w in said if any(_same_word(w, other) for other in named))
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Whether two Cyrillic words differ only in their ending, or in a verb prefix too."""
+    if _same_stem(a, b, shortest=3):
+        return True
+    return any(
+        long.startswith(prefix) and _same_stem(long[len(prefix) :], short, shortest=4)
+        for long, short in ((a, b), (b, a))
+        for prefix in _CYRILLIC_PREFIXES
+    )
+
+
+def _same_stem(a: str, b: str, *, shortest: int) -> bool:
+    common = len(commonprefix((a, b)))
+    # The endings may themselves begin alike ("ами" / "ах"), so shorter stems count too.
+    return any(
+        a[size:] in _CYRILLIC_ENDINGS and b[size:] in _CYRILLIC_ENDINGS
+        for size in range(shortest, common + 1)
+    )
 
 
 def _leading_words(goal_text: str) -> set[str]:

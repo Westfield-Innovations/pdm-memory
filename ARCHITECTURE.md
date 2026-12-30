@@ -331,7 +331,7 @@ Both sides are read in full, page by page, deleted rows included. The content ha
 *   The **later change** wins (`updated_at` or the deletion time); a known time beats an unknown one.
 *   If time does not decide, a deletion wins, then the higher pressure ($p\_magnitude$).
 
-Uses, verdicts and a change of the drawer alone do not count as edits.
+Uses do not count as edits. Between two stores of the user's own, a change of the drawer is an edit, and the verdict of a claim is copied apart from the text (an observed outcome wins over one settled unseen, then the later report). The cloud API accepts neither, so a sync with the cloud leaves both as they are on each side.
 
 ---
 

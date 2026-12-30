@@ -11,6 +11,7 @@ const settle = () => new Promise((done) => setTimeout(done, 5));
 function openPage(map) {
   const cleared = new Set();
   const styled = {}; // class name -> what the page last decided for each node
+  const handlers = {}; // "<selection> <event>" -> the page's own handler
   let nodes = [];
 
   function selection(name) {
@@ -21,6 +22,7 @@ function openPage(map) {
         if (key === "append") return () => selection("");
         if (key === "attr") return (k, v) => (k === "class" && !name && (name = v), proxy);
         if (key === "selectAll") return (what) => selection(`${name} ${what}`);
+        if (key === "on") return (type, run) => (run && (handlers[`${name} ${type}`] = run), proxy);
         if (key === "remove") return () => (cleared.add(name), proxy);
         if (key === "node") return () => ({ addEventListener() {} });
         if (key === "classed" && name === "nodes g.node") {
@@ -53,7 +55,7 @@ function openPage(map) {
     });
   }
 
-  const page = { map, requests: [], cleared, styled, element, confirmed: [] };
+  const page = { map, requests: [], cleared, styled, handlers, element, confirmed: [] };
   const context = {
     console, URLSearchParams, encodeURIComponent, setTimeout, clearTimeout,
     AbortController: class {
@@ -134,6 +136,15 @@ const checks = {
     page.run('runSearch("")');
     assert.deepStrictEqual(page.styled["search-dim"], []);
     assert.match(page.status(), /^2 signatures/);
+  },
+  async "ctrl+click on a node does not freeze the camera"() {
+    const page = openPage(mapOf(node("a")));
+    await settle();
+    const press = Object.entries(page.handlers).find(([name]) => name.endsWith(" mousedown"))[1];
+    press({ button: 0, ctrlKey: true });
+    assert.strictEqual(page.run("isNodeDragging"), false);
+    press({ button: 0, ctrlKey: false });
+    assert.strictEqual(page.run("isNodeDragging"), true);
   },
   async "deleting the last memory from the menu empties the graph"() {
     const page = openPage(mapOf(node("a", "work")));

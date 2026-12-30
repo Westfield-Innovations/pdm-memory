@@ -131,10 +131,29 @@ def test_a_store_without_a_text_filter_still_answers(mem, monkeypatch):
         ("Who approved $7500?", set()),
         ("It took 1500 minutes", set()),
         ("call 555-1234", set()),
+        ("Which invoices 2025 are unpaid?", set()),
+        ("unpaid invoice 1500 usd", set()),
+        ("Які рахунки 2025 року не оплачені?", set()),
+        ("Хто виставив рахунок 1500 грн?", set()),
+        ("Хто виставив рахунок 1500 гривень?", set()),
+        ("invoice #2025", {"2025"}),
+        ("JOB-2025", {"2025"}),
+        ("Рахунок № 1500", {"1500"}),
+        ("invoice 131", {"131"}),
     ],
 )
 def test_which_numbers_are_records(cue, ids):
     assert asked_ids(cue) == ids
+
+
+@pytest.mark.parametrize("cue", ["Which invoices 2025 are unpaid?", "unpaid invoice 1500 usd"])
+def test_a_year_or_an_amount_hides_no_record(mem, cue):
+    ids = {
+        mem.save(f"Invoice {number} from the {who} is unpaid", tags=["invoice", "unpaid", who])
+        for number, who in ((118, "host"), (131, "phone"))
+    }
+    assert {hit.id for hit in mem.recall(cue)} == ids
+    assert len(mem.recall("Is invoice 131 unpaid?")) == 1
 
 
 def test_text_filter_in_any_case_and_literal_wildcards(tmp_path):

@@ -30,6 +30,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pdm_memory import Memory
 
 # ---------------------------------------------------------------------------
 # Commands
@@ -82,12 +86,30 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"\nTotal: {len(records)} memories")
 
 
+def _full_id(mem: Memory, given: str) -> str:
+    """The id that *given* names: a whole id, or the start of just one, as listings show it."""
+    storage, user = mem._storage, mem._user
+    if not given or storage.get(given, user=user) is not None:
+        return given
+    found: list[str] = []
+    cursor = None
+    while True:
+        page = storage.list(user=user, limit=500, cursor_id=cursor)
+        found += [rec.id for rec in page if rec.id.startswith(given)]
+        if len(page) < 500:
+            break
+        cursor = storage.cursor_after(page[-1])
+    if len(found) > 1:
+        raise KeyError(f"'{given}' starts {len(found)} ids, give more of it: {', '.join(sorted(found)[:5])}")
+    return found[0] if found else given
+
+
 def cmd_explain(args: argparse.Namespace) -> None:
     from pdm_memory import Memory
 
     with Memory(store=args.store, user=_require_user(args)) as mem:
         try:
-            report = mem.explain(args.memory_id, query=args.query or None)
+            report = mem.explain(_full_id(mem, args.memory_id), query=args.query or None)
             print(report.render())
         except KeyError as e:
             print(f"Error: {e}", file=sys.stderr)
@@ -237,6 +259,7 @@ def cmd_heal(args: argparse.Namespace) -> None:
             run_decay=not args.no_decay,
             dry_run=args.dry_run,
             drawer=args.drawer or None,
+            merge_conflicts=args.merge_conflicts,
         )
         mode = "DRY-RUN " if summary.get("dry_run") else ""
         print(f"{mode}Heal complete:")
@@ -247,6 +270,11 @@ def cmd_heal(args: argparse.Namespace) -> None:
         print(f"  skipped:        {summary['skipped']}")
         if summary.get("reconciled_ids"):
             print(f"  reconciled_ids: {', '.join(summary['reconciled_ids'][:10])}")
+        for conflict in summary["conflicts"]:
+            (id_a, id_b), (text_a, text_b) = conflict["ids"], conflict["texts"]
+            print(f"  conflict:       [{id_a[:8]}] {text_a[:60]}  <>  [{id_b[:8]}] {text_b[:60]}")
+        if summary["conflicts"]:
+            print("  Both facts of a conflict are kept. --merge-conflicts keeps the stronger one.")
         decay = summary.get("decay")
         if decay is None:
             print("  decay:          (skipped)")
@@ -498,7 +526,7 @@ def main() -> None:
 
     # explain
     p_explain = subparsers.add_parser("explain", parents=[sub_parent_parser], help="Explain a specific memory's pressure")
-    p_explain.add_argument("memory_id", help="Memory UUID (or first 8 chars)")
+    p_explain.add_argument("memory_id", help="Memory UUID (or its first characters)")
     p_explain.add_argument("--query", type=str, default=None, help="Optional query for resonance breakdown")
     p_explain.set_defaults(func=cmd_explain)
 
@@ -613,7 +641,12 @@ def main() -> None:
     p_heal = subparsers.add_parser(
         "heal",
         parents=[sub_parent_parser],
-        help="Audit store: detect torsion, auto-reconcile pairs >0.85, run decay",
+        help="Audit store: detect torsion, auto-reconcile pairs >0.85, list contradictions",
+    )
+    p_heal.add_argument(
+        "--merge-conflicts",
+        action="store_true",
+        help="Merge contradicting facts too, keeping the one with the higher pressure",
     )
     p_heal.add_argument("--drawer", type=str, default=None, help="Limit torsion scan to one drawer")
     p_heal.add_argument(

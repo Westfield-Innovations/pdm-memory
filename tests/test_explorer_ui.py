@@ -130,7 +130,7 @@ def test_the_page_script_handles_late_and_empty_answers() -> None:
         capture_output=True, encoding="utf-8", timeout=60,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.count("ok ") == 4
+    assert run.stdout.count("ok ") == 5
 
 
 def test_a_permanent_delete_leaves_no_text_in_the_file(explorer_db: Path, client: TestClient) -> None:

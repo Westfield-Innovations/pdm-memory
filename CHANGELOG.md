@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Fix: the guard cleared an action that names a forbidden thing in another form:
+  "надішли листа клієнту" passed "Ніколи не надсилай листи клієнтам". Ukrainian
+  and Russian words are now compared without their endings, and a verb without
+  its prefix.
+- Fix: a year or an amount after a record noun ("invoices 2025", "invoice 1500
+  usd", "рахунки 2025 року") was read as a record id and hid every other record.
+  "invoice #2025" and "JOB-2025" are still ids.
+- Changed: `audit_and_heal` and `pdm-cli heal` no longer drop one of two facts
+  that contradict each other, such as "paid 500" and "paid 900". Both stay and
+  are listed in `conflicts`. `merge_conflicts=True` (`--merge-conflicts`) merges
+  them as before.
+- Fix: a sync between two stores of your own did not carry a changed drawer or
+  the verdict of a claim. The cloud API accepts neither, so a sync with the cloud
+  still leaves them, and an edit pulled from it no longer touches the drawer.
+- Fix: `pdm-cli explain` takes the short id that `list-memories` prints.
+- Fix: Ctrl+click on a node in the Explorer froze the camera on macOS.
 - Fix: in a cloud store, callers saving the same fact at the same moment left
   several rows. `save` now sends `dedupe`, so a server that knows it checks and
   saves in one step. An older server ignores it. `save_many` is not guarded.

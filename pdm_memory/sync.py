@@ -13,8 +13,12 @@ Direction options:
   "bidirectional" — both directions
 
 What moves: new memories, edits (text, tags, pressure, dates, metadata) and
-deletions. The local store keeps the content hash each side had after the last
-sync, so a side whose hash changed is the side that was edited.
+deletions. Between two stores of your own a changed drawer and the verdict of a
+claim move too. The cloud takes neither: its API moves no memory to another
+drawer, and it grades claims itself.
+
+The local store keeps the content hash each side had after the last sync, so a
+side whose hash changed is the side that was edited.
 
 When both sides changed, the later change wins. A side with a known change time
 beats one without: the cloud reports the time of a deletion and of an edit made
@@ -42,6 +46,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from pdm_memory.claims import counts_for
 from pdm_memory.core.signature import SignatureRecord
 from pdm_memory.storage.base import BaseStorage, SyncedRow
 from pdm_memory.storage.errors import CloudStorageError
@@ -172,6 +177,7 @@ class _Run:
         self._user = user
         self._batch_size = batch_size
         self._report = report
+        self._whole = local.takes_drawer_and_verdict and cloud.takes_drawer_and_verdict
         # What to remember of each memory, and which way it was just written.
         self._done: list[tuple[SyncedRow, str | None]] = []
         self._forget: list[str] = []
@@ -189,7 +195,12 @@ class _Run:
         new_local: list[SignatureRecord] = []
         new_remote: list[SignatureRecord] = []
         for pair in pairs:
-            action, conflict = _decide(pair, prefer=min(allowed, key=lambda d: d != _PUSH))
+            graded = self._move_verdict(pair, allowed) if self._whole else None
+            action, conflict = _decide(
+                pair, prefer=min(allowed, key=lambda d: d != _PUSH), drawer=self._whole
+            )
+            if graded and action not in allowed:
+                self._count(graded)
             if action is None:
                 self._settle(pair)
                 continue
@@ -234,6 +245,57 @@ class _Run:
         if keep_state:
             self._save_state()
 
+    def _mark(self, rec: SignatureRecord | None) -> str:
+        return _fingerprint(rec, self._whole)
+
+    def _move_verdict(self, pair: _Pair, allowed: set[str]) -> str | None:
+        """
+        Give a claim the verdict the other side has; which way it went, or None.
+
+        A verdict is no edit: it moves apart from the text, so that settling a
+        claim here does not undo a change of its text there.
+        """
+        here, there = pair.local, pair.remote
+        if here is None or there is None or here.is_deleted or there.is_deleted:
+            return None
+        if not here.direction or (here.direction, _utc(here.due)) != (
+            there.direction, _utc(there.due)
+        ):
+            return None
+        if (here.verdict, here.outcome) == (there.verdict, there.outcome):
+            return None
+        action = _PUSH if _verdict_rank(here) >= _verdict_rank(there) else _PULL
+        if action not in allowed:
+            return None
+        store, source, target = (
+            (self._cloud, here, there) if action == _PUSH else (self._local, there, here)
+        )
+        old_correct, old_total = counts_for(target.direction, target.verdict)
+        new_correct, new_total = counts_for(source.direction, source.verdict)
+        deltas = {
+            "validation_prediction_correct": new_correct - old_correct,
+            "validation_prediction_total": new_total - old_total,
+        }
+        fields = {
+            name: getattr(source, name)
+            for name in ("verdict", "outcome", "event_time", "report_time", "validation_status")
+        }
+        try:
+            # Not written when the claim was graded meanwhile: the next sync compares again.
+            if not store.increment(
+                target.id, self._user, deltas, expect_verdict=target.verdict, **fields
+            ):
+                return None
+        except Exception as e:
+            self._failed(action, pair, e)
+            return None
+        # An edit of the same memory is written after this, from these records.
+        for name, value in fields.items():
+            setattr(target, name, value)
+        for name, delta in deltas.items():
+            setattr(target, name, getattr(target, name) + delta)
+        return action
+
     def _change(
         self,
         store: BaseStorage,
@@ -254,6 +316,7 @@ class _Run:
                 source,
                 origin_id=target.origin_id or source.origin_id,
                 idempotency_key=target.idempotency_key,
+                drawer_domain=source.drawer_domain if self._whole else target.drawer_domain,
                 metadata={**(target.metadata or {}), **(source.metadata or {})},
                 validation_prediction_total=graded.validation_prediction_total,
                 validation_prediction_correct=graded.validation_prediction_correct,
@@ -282,7 +345,7 @@ class _Run:
                     self._report.errors += 1
                     continue
                 self._count(action)
-                mark = _fingerprint(rec)
+                mark = self._mark(rec)
                 ids = (rec.id, new_id) if action == _PUSH else (new_id, rec.id)
                 self._done.append((SyncedRow(*ids, mark, mark), action))
 
@@ -304,7 +367,7 @@ class _Run:
             if pair.base:
                 self._forget.append(pair.base.local_id)
             return
-        left, right = _fingerprint(pair.local), _fingerprint(pair.remote)
+        left, right = self._mark(pair.local), self._mark(pair.remote)
         if wrote == _PUSH:
             right = left
         elif wrote == _PULL:
@@ -330,9 +393,9 @@ class _Run:
             rows = []
             for row, action in self._done:
                 if action == _PUSH and row.remote_id in pushed:
-                    row = replace(row, remote_hash=_fingerprint(pushed[row.remote_id]))
+                    row = replace(row, remote_hash=self._mark(pushed[row.remote_id]))
                 elif action == _PULL and row.local_id in pulled:
-                    row = replace(row, local_hash=_fingerprint(pulled[row.local_id]))
+                    row = replace(row, local_hash=self._mark(pulled[row.local_id]))
                 rows.append(row)
             key = self._cloud.sync_key
             self._local.save_sync_state(self._user, key, rows)
@@ -404,9 +467,18 @@ def _match(
     return pairs, copies
 
 
-def _decide(pair: _Pair, *, prefer: str) -> tuple[str | None, bool]:
+def _verdict_rank(rec: SignatureRecord) -> tuple[bool, bool, datetime]:
+    """An observed outcome beats a claim settled unseen, that beats an open one, then the later."""
+    return (
+        bool(rec.outcome),
+        bool(rec.verdict),
+        _utc(rec.report_time) or datetime.min.replace(tzinfo=timezone.utc),
+    )
+
+
+def _decide(pair: _Pair, *, prefer: str, drawer: bool) -> tuple[str | None, bool]:
     """Which way *pair* must be copied (None: no way), and whether both sides changed."""
-    left, right = _fingerprint(pair.local), _fingerprint(pair.remote)
+    left, right = _fingerprint(pair.local, drawer), _fingerprint(pair.remote, drawer)
     if left == right:
         return None, False
     if pair.base:
@@ -447,7 +519,7 @@ def _utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-def _fingerprint(rec: SignatureRecord | None) -> str:
+def _fingerprint(rec: SignatureRecord | None, drawer: bool) -> str:
     """A hash of what a sync carries, the same whichever store the memory is read from."""
     if rec is None or rec.is_deleted:
         return _GONE
@@ -462,6 +534,8 @@ def _fingerprint(rec: SignatureRecord | None) -> str:
         # Keys with an underscore are the transport's own.
         {k: v for k, v in (rec.metadata or {}).items() if not str(k).startswith("_")},
     ]
+    if drawer:
+        content.append(rec.drawer_domain)
     raw = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
