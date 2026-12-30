@@ -53,6 +53,18 @@ class SyncedRow:
     remote_hash: str
 
 
+@dataclass(frozen=True)
+class StoredWording:
+    """A wording a person confirmed: words that mean what *means* says, for a kind of question."""
+
+    id: str
+    words: tuple[str, ...]
+    kind: str
+    means: tuple[str, ...]
+    confirmed_by: str
+    confirmed_at: datetime
+
+
 # The tables behind the backup record types, each with the columns it is read in order of.
 BACKUP_TABLES: dict[str, str] = {
     "pdm_drawers": "domain",
@@ -260,6 +272,18 @@ class BaseStorage(ABC):
 
     def drop_sync_state(self, user: str, remote: str, local_ids: Sequence[str]) -> None:
         raise NotImplementedError(f"{type(self).__name__} keeps no sync state")
+
+    def wordings(self, user: str) -> builtins.list[StoredWording]:
+        """The wordings *user* confirmed, oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no wordings")
+
+    def save_wording(self, user: str, wording: StoredWording) -> StoredWording:
+        """Keep *wording*; one already kept with the same words, kind and means is returned."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no wordings")
+
+    def delete_wording(self, user: str, wording_id: str) -> bool:
+        """Forget one of *user*'s wordings. False when there is none by that id."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no wordings")
 
     #: Whether a stored memory can be given another drawer or a claim's verdict, for a sync.
     takes_drawer_and_verdict: bool = True

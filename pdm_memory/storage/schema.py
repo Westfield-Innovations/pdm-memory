@@ -311,6 +311,7 @@ def apply_sqlite_migrations(conn: Any) -> None:
     if "updated_at" not in cols:
         conn.execute("ALTER TABLE pdm_signatures ADD COLUMN updated_at TEXT")
     create_sync_table(conn, user_col="user")
+    create_wordings_table(conn, user_col="user")
     _create_claim_tables(conn, user_col="user")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_pdm_user_active_pressure "
@@ -363,6 +364,7 @@ def apply_postgres_migrations(conn: Any) -> None:
         conn.execute(f"ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS {name} {ddl}")
     conn.execute("ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS updated_at TEXT")
     create_sync_table(conn, user_col='"user"')
+    create_wordings_table(conn, user_col='"user"')
     _create_claim_tables(conn, user_col='"user"')
     conn.execute(
         "ALTER TABLE pdm_signatures ADD COLUMN IF NOT EXISTS "
@@ -493,6 +495,16 @@ def create_sync_table(conn: Any, *, user_col: str) -> None:
         "remote TEXT NOT NULL, local_id TEXT NOT NULL, remote_id TEXT NOT NULL, "
         "local_hash TEXT NOT NULL, remote_hash TEXT NOT NULL, synced_at TEXT NOT NULL, "
         f"PRIMARY KEY ({user_col}, remote, local_id))"
+    )
+
+
+def create_wordings_table(conn: Any, *, user_col: str) -> None:
+    """The wordings a person confirmed (:mod:`.wordings`): never backed up or synced."""
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS pdm_wordings (id TEXT PRIMARY KEY, {user_col} TEXT NOT NULL, "
+        "words TEXT NOT NULL, kind TEXT NOT NULL, means TEXT NOT NULL, "
+        "confirmed_by TEXT NOT NULL, confirmed_at TEXT NOT NULL, "
+        f"UNIQUE ({user_col}, words, kind, means))"
     )
 
 
