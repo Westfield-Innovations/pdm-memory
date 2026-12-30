@@ -16,6 +16,7 @@ from datetime import datetime
 from itertools import pairwise
 
 from pdm_memory.core.record_ids import strip_record_names
+from pdm_memory.core.signature import MemoryHit
 
 FOUND, UNCLEAR, MISSING = "found", "unclear", "missing"
 KINDS = ("time", "place", "amount", "person", "reason", "way")
@@ -100,6 +101,35 @@ class Decision:
     reason: str
     fact_ids: tuple[str, ...]
     unexplained: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AskResult:
+    """What ``Memory.ask`` found: the outcome, why, the memories it rests on, what is left."""
+
+    outcome: str
+    reason: str
+    hits: list[MemoryHit]
+    unexplained: tuple[str, ...]
+    wordings_checked: bool
+
+
+class WordingRefused(ValueError):
+    """A wording was not kept. ``reason`` says which rule refused it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def stem_words(text: str) -> tuple[str, ...]:
+    """The words of *text* as the decision reads them, once each, in order."""
+    return tuple(dict.fromkeys(_words(text)))
+
+
+def is_status_word(word: str) -> bool:
+    """Whether *word* says something was cancelled, changed, denied or never."""
+    return word in _STATUS
 
 
 # --- Reading a question ---------------------------------------------------------

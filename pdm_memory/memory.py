@@ -37,6 +37,7 @@ import inspect
 import itertools
 import logging
 import os
+import uuid
 import warnings
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -79,7 +80,7 @@ from pdm_memory.core.math import (
     weight_of,
 )
 from pdm_memory.core.reconcile import _utc, carried_state, merged_metadata, why_apart
-from pdm_memory.core.record_ids import asked_ids, names_any
+from pdm_memory.core.record_ids import asked_ids, is_broad, names_any
 from pdm_memory.core.retrieval import (
     DEFAULT_DIVERSITY_BIAS,
     THETA_BASE_DEFAULT,
@@ -98,6 +99,22 @@ from pdm_memory.core.signature import (
     MemoryHit,
     SignatureRecord,
 )
+from pdm_memory.core.wording import (
+    FOUND,
+    MISSING,
+    UNCLEAR,
+    AskResult,
+    Fact,
+    QuestionWords,
+    Wording,
+    WordingRefused,
+    decide,
+    is_status_word,
+    meaning_of,
+    read_question,
+    stem_words,
+    unexplained_by,
+)
 from pdm_memory.filters import FilterRefused, SaveFilter
 from pdm_memory.models import (
     AlignmentReport,
@@ -112,7 +129,7 @@ from pdm_memory.models import (
     TorsionReport,
     Trajectory,
 )
-from pdm_memory.storage.base import BaseStorage, best_by_text
+from pdm_memory.storage.base import BaseStorage, StoredWording, best_by_text
 from pdm_memory.storage.errors import IDEMPOTENCY_KEY_TAKEN, IdempotencyKeyTaken
 from pdm_memory.storage.schema import tag_words
 from pdm_memory.types import (
@@ -128,6 +145,13 @@ if TYPE_CHECKING:
     from pdm_memory.io.backup import BackupManifest
 
 logger = logging.getLogger(__name__)
+
+MAX_QUESTION_LENGTH = 2_000
+MAX_FACTS = 500
+MAX_CANDIDATES = 5
+MAX_WORDINGS = 1_000
+MAX_WORDING_WORDS = 8
+MAX_MEANING_WORDS = 3
 
 # Kinds of torsion where the two facts say different things, so one of them is lost in a merge.
 _CONTRADICTIONS = frozenset({"factual", "polarity", "attribute_clash", "entity_exclusion"})
@@ -1005,6 +1029,172 @@ class Memory:
         }
         self._run_post_recall_hooks(ctx)
         return hits
+
+    # ----- Asking about one record -------------------------------------------------
+
+    def ask(self, question: str) -> AskResult:
+        """
+        Answer a question about one record only when one fact explains all of it.
+
+        ``found`` carries the one memory that answers. ``unclear`` carries the
+        candidates and the words nothing explains: show them to the person and
+        ask which one they meant. ``missing`` says the record, or that fact of
+        it, is not stored. Writes nothing; learning a wording takes
+        :meth:`confirm_wording`.
+        """
+        return self._ask(question)[0]
+
+    def _ask(
+        self, question: str
+    ) -> tuple[AskResult, QuestionWords | None, builtins.list[Wording], dict[str, Fact]]:
+        if len(question) > MAX_QUESTION_LENGTH:
+            raise ValueError(f"A question is at most {MAX_QUESTION_LENGTH} characters.")
+        try:
+            kept: builtins.list[Wording] | None = [
+                Wording(frozenset(w.words), w.kind, frozenset(w.means))
+                for w in self._storage.wordings(self._user)
+            ]
+        except NotImplementedError:
+            kept = None
+        checked = kept is not None
+        wordings = kept or []
+
+        def result(outcome, reason, hits, unexplained=()):
+            return AskResult(outcome, reason, hits, tuple(unexplained), checked)
+
+        ids = asked_ids(question)
+        if len(ids) != 1 or is_broad(question):
+            hits = self.recall(question, k=MAX_CANDIDATES)
+            return result(UNCLEAR, "not_one_record", hits), None, wordings, {}
+        (record_id,) = ids
+        records: dict[str, SignatureRecord] = {}
+        for found in (
+            self._storage.list(user=self._user, limit=MAX_FACTS + 1, fact_any=[record_id]),
+            self._storage.list(user=self._user, limit=MAX_FACTS + 1, tag_any=[record_id]),
+        ):
+            for rec in found:
+                if names_any(rec.compressed_fact, rec.intent_tags, ids):
+                    records.setdefault(rec.id, rec)
+        facts = [
+            Fact(
+                rec.id,
+                rec.compressed_fact,
+                tuple(rec.intent_tags),
+                _moment(rec),
+                rec.validation_status == REOPENED,
+            )
+            for rec in records.values()
+        ]
+        words = read_question(question)
+        if len(facts) > MAX_FACTS:
+            newest = sorted(records.values(), key=_moment, reverse=True)
+            hits = [self._record_to_hit(rec) for rec in newest[:MAX_CANDIDATES]]
+            return result(UNCLEAR, "too_many_facts", hits), words, wordings, {}
+        decision = decide(words, facts, wordings)
+        outcome, reason = decision.outcome, decision.reason
+        if outcome == UNCLEAR and reason == "unexplained" and self._left_over_elsewhere(
+            decision.unexplained, ids
+        ):
+            outcome, reason = MISSING, "fact_missing"
+        hits = [self._record_to_hit(records[fact_id]) for fact_id in decision.fact_ids]
+        by_id = {fact.id: fact for fact in facts}
+        return result(outcome, reason, hits, decision.unexplained), words, wordings, by_id
+
+    def _left_over_elsewhere(self, words: Sequence[str], ids: frozenset[str]) -> bool:
+        """Whether every word is in some other record's fact: known, but not of this record."""
+        if not words:
+            return False
+        rows = self._storage.search_text(list(words), user=self._user, limit=50)
+        elsewhere: set[str] = set()
+        for rec in rows:
+            if not names_any(rec.compressed_fact, rec.intent_tags, ids):
+                elsewhere.update(stem_words(rec.compressed_fact))
+        return all(word in elsewhere for word in words)
+
+    def confirm_wording(
+        self,
+        question: str,
+        memory_id: str,
+        *,
+        means: Sequence[str] | None = None,
+        confirmed_by: str | None = None,
+    ) -> StoredWording:
+        """
+        Keep what a person said: the words of *question* that nothing explained mean
+        what the memory *memory_id* is about.
+
+        Call it only after a person chose that memory in their own words. It asks
+        again first and refuses with :class:`WordingRefused` (its ``reason`` names the
+        rule) unless the memory is one of the candidates and something is left to
+        learn. Stores the words, the kind asked and what they mean: never the
+        question, the record id or the value.
+        """
+        asked, words, known, facts = self._ask(question)
+        chosen = next((hit for hit in asked.hits if hit.id == memory_id), None)
+        if (
+            chosen is None
+            or words is None
+            or asked.reason in ("not_one_record", "too_many_facts")
+        ):
+            raise WordingRefused("not_a_candidate")
+        if asked.outcome in (FOUND, MISSING):
+            raise WordingRefused("nothing_to_learn")
+        fact = facts.get(memory_id)
+        if fact is None:
+            raise WordingRefused("not_a_candidate")
+        learn = tuple(
+            word for word in unexplained_by(words, fact, known) if word in words.words
+        )
+        if not learn:
+            raise WordingRefused("nothing_to_learn")
+        if fact.in_doubt:
+            raise WordingRefused("in_doubt")
+        if any(is_status_word(word) for word in learn):
+            raise WordingRefused("status_word")
+        if means is None:
+            meant = meaning_of(fact)
+            if len(meant) > MAX_MEANING_WORDS:
+                raise WordingRefused("note_covers_several_facts")
+        else:
+            meant = frozenset(word for text in means for word in stem_words(text))
+            if not meant or not meant <= set(stem_words(fact.text + " " + " ".join(fact.tags))):
+                raise WordingRefused("means_not_in_fact")
+            if len(meant) > MAX_MEANING_WORDS:
+                raise WordingRefused("wording_too_long")
+        if not meant:
+            raise WordingRefused("nothing_to_learn")
+        if len(learn) > MAX_WORDING_WORDS:
+            raise WordingRefused("wording_too_long")
+        if not asked.wordings_checked:
+            raise WordingRefused("store_keeps_no_wordings")
+        if len(known) >= MAX_WORDINGS:
+            raise WordingRefused("too_many_wordings")
+        wording = StoredWording(
+            uuid.uuid4().hex,
+            tuple(sorted(learn)),
+            words.kind,
+            tuple(sorted(meant)),
+            confirmed_by or "caller",
+            datetime.now(tz=timezone.utc),
+        )
+        try:
+            return self._storage.save_wording(self._user, wording)
+        except NotImplementedError:
+            raise WordingRefused("store_keeps_no_wordings") from None
+
+    def wordings(self) -> builtins.list[StoredWording]:
+        """The wordings confirmed on this store; none when it keeps none."""
+        try:
+            return self._storage.wordings(self._user)
+        except NotImplementedError:
+            return []
+
+    def forget_wording(self, wording_id: str) -> bool:
+        """Forget one confirmed wording. False when there is none by that id."""
+        try:
+            return self._storage.delete_wording(self._user, wording_id)
+        except NotImplementedError:
+            return False
 
     def retrieve(
         self,
@@ -3154,6 +3344,12 @@ class Memory:
                 self._cloud_driver = driver
             return driver
         return None
+
+
+def _moment(rec: SignatureRecord) -> datetime:
+    """When a fact last said what it says: its last edit, else when it was written."""
+    when = _utc(rec.updated_at or rec.created_at)
+    return when if when is not None else datetime.now(tz=timezone.utc)
 
 
 def _item_text(item: dict[str, Any]) -> str:
