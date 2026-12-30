@@ -1358,12 +1358,15 @@ Add it to a desktop app that speaks MCP (for example, the `mcpServers` section o
 
 For the cloud store use `"PDM_STORE": "cloud"` and add `"PDM_TOKEN"`. The token lives only in this config on your machine and never passes through a chat.
 
-Four tools:
+Eight tools:
 
 - `pdm_recall` — the memories that resonate with a query. A lookup is not a use: recall through the connector does not reinforce the memories it returns.
 - `pdm_save` — one durable memory, with a drawer, tags and a pressure. Saved memories carry the source label `connector` (`PDM_CONNECTOR_SOURCE` to change it).
 - `pdm_drawers` — the drawers with their counts and average pressure.
 - `pdm_explain` — why one memory holds the pressure it holds.
+- `pdm_ask` — a question about one record (a job, an order, a trailer). It answers only when one saved fact explains every word of it; otherwise it returns the candidates and the unexplained words, and the assistant asks the person which one they meant. It writes nothing.
+- `pdm_confirm_wording` — keeps what the person said those words mean, after they chose a memory in their own words. A refusal comes back as `saved: false` with its reason.
+- `pdm_wordings` and `pdm_forget_wording` — list the confirmed wordings, and forget one by id. Neither touches a memory.
 
 It runs over stdio by default. `PDM_CONNECTOR_TRANSPORT=streamable-http` serves it at `http://127.0.0.1:8000/mcp` instead, on this machine only. `python -m pdm_memory.connector` works too. If it can't start (no `PDM_STORE`, a wrong path, no token for the cloud store), it says why on stderr and exits.
 

@@ -1,4 +1,4 @@
-"""PDM connector: the four tools over a local store, through an MCP client."""
+"""PDM connector: the tools over a local store, through an MCP client."""
 
 import asyncio
 import json
@@ -14,7 +14,10 @@ Client = pytest.importorskip("mcp.client.client").Client
 from pdm_memory import Memory
 from pdm_memory.connector import build_server
 
-TOOLS = {"pdm_recall", "pdm_save", "pdm_drawers", "pdm_explain"}
+TOOLS = {
+    "pdm_recall", "pdm_save", "pdm_drawers", "pdm_explain",
+    "pdm_ask", "pdm_confirm_wording", "pdm_wordings", "pdm_forget_wording",
+}
 
 
 @pytest.fixture
@@ -52,7 +55,7 @@ def save(server, text="Valve V3 sticks below 40F", drawer="plant"):
     return payload(result)
 
 
-def test_server_lists_the_four_tools(mem):
+def test_server_lists_its_tools(mem):
     assert tool_names(build_server(mem)) == TOOLS
 
 
@@ -275,3 +278,79 @@ def test_recall_says_when_support_was_not_worked_out(mem, monkeypatch):
     assert hit["support_in_doubt"] is None
     assert hit["context"] is None
     assert hit["action_status"] == "UNVALIDATED"
+
+
+REWORDED = "When are they coming to get 7718?"
+
+
+def file_pickup(mem, job=7718, hour=8):
+    return mem.save(
+        f"Job {job} pickup time is {hour}:00 Tuesday.",
+        tags=[str(job), "pickup", "kind:time"],
+    )
+
+
+def test_ask_answers_one_fact_and_asks_when_unclear(mem):
+    server = build_server(mem)
+    pickup = file_pickup(mem)
+    found = payload(call(server, "pdm_ask", {"question": "What is the pickup time for job 7718?"}))
+    assert (found["outcome"], found["unexplained"], found["wordings_checked"]) == ("found", [], True)
+    assert [m["id"] for m in found["memories"]] == [pickup]
+    assert "action_status" in found["memories"][0]
+    unclear = payload(call(server, "pdm_ask", {"question": REWORDED}))
+    assert (unclear["outcome"], unclear["unexplained"]) == ("unclear", ["coming", "get"])
+    assert pickup in [m["id"] for m in unclear["memories"]]
+    missing = payload(call(server, "pdm_ask", {"question": "When is pickup for 9999?"}))
+    assert (missing["outcome"], missing["reason"], missing["memories"]) == ("missing", "no_record", [])
+
+
+def test_ask_writes_nothing(mem):
+    server = build_server(mem)
+    file_pickup(mem)
+    before = mem._storage.list(user="owner", limit=50)
+    call(server, "pdm_ask", {"question": REWORDED})
+    assert mem._storage.list(user="owner", limit=50) == before
+    assert mem.wordings() == []
+
+
+def test_confirm_list_use_and_forget_a_wording(mem):
+    server = build_server(mem)
+    pickup, other = file_pickup(mem), file_pickup(mem, 7719, hour=9)
+    saved = payload(call(server, "pdm_confirm_wording", {"question": REWORDED, "memory_id": pickup}))
+    assert saved["saved"] is True and saved["words"] == ["coming", "get"]
+    assert saved["kind"] == "time" and saved["means"] == ["pickup"]
+    assert mem.wordings()[0].confirmed_by == "connector"
+    listed = payload(call(server, "pdm_wordings"))
+    assert [w["id"] for w in (listed if isinstance(listed, list) else [listed])] == [saved["id"]]
+    again = payload(call(server, "pdm_ask", {"question": "When are they coming to get 7719?"}))
+    assert (again["outcome"], [m["id"] for m in again["memories"]]) == ("found", [other])
+    gone = payload(call(server, "pdm_forget_wording", {"wording_id": saved["id"]}))
+    assert gone == {"forgotten": True}
+    assert payload(call(server, "pdm_forget_wording", {"wording_id": saved["id"]})) == {"forgotten": False}
+    assert payload(call(server, "pdm_wordings")) == []
+
+
+def test_a_refused_confirmation_returns_its_reason_not_an_error(mem):
+    server = build_server(mem)
+    file_pickup(mem)
+    other = file_pickup(mem, 7719, hour=9)
+    result = call(server, "pdm_confirm_wording", {"question": REWORDED, "memory_id": other})
+    assert not result.is_error
+    assert payload(result) == {"saved": False, "reason": "not_a_candidate"}
+    assert mem.wordings() == []
+
+
+def test_recall_is_the_same_after_asking_and_confirming(mem):
+    server = build_server(mem)
+    pickup = file_pickup(mem)
+    file_pickup(mem, 7719, hour=9)
+    query = {"query": "pickup time Tuesday"}
+    before = call(server, "pdm_recall", query).content[0].text
+    call(server, "pdm_ask", {"question": REWORDED})
+    call(server, "pdm_confirm_wording", {"question": REWORDED, "memory_id": pickup})
+    assert call(server, "pdm_recall", query).content[0].text == before
+
+
+def test_an_overlong_question_is_a_tool_error(mem):
+    result = call(build_server(mem), "pdm_ask", {"question": "pickup for 7718? " + "x" * 2_000})
+    assert result.is_error

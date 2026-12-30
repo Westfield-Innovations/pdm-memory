@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New: the connector has `pdm_ask`, `pdm_confirm_wording`, `pdm_wordings` and
+  `pdm_forget_wording`, and a cloud store keeps confirmed wordings on the server
+  (an older server keeps none: `ask` still works and says `wordings_checked` is
+  false). `pdm_recall` is unchanged.
 - New: `Memory.ask(question)` answers a question about one record only when one
   fact explains all of it, and returns the candidates and the unexplained words
   otherwise. `confirm_wording`, `wordings` and `forget_wording` keep a wording a
