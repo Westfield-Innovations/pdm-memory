@@ -26,12 +26,19 @@ from datetime import datetime, timezone
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from pdm_memory.auth.jwt_handler import JWTAuth
 from pdm_memory.core.math import MEMORY_SHAPE_KEY
 from pdm_memory.core.signature import DrawerInfo, SignatureRecord
-from pdm_memory.storage.base import BaseStorage, SaveBatchResult, UpdateBatchResult, best_by_text
+from pdm_memory.core.wording import WordingRefused
+from pdm_memory.storage.base import (
+    BaseStorage,
+    SaveBatchResult,
+    StoredWording,
+    UpdateBatchResult,
+    best_by_text,
+)
 from pdm_memory.storage.errors import (
     CloudConflictError,
     CloudNotFoundError,
@@ -132,6 +139,9 @@ def _sanitise_patch_fields(fields: dict[str, Any]) -> dict[str, Any]:
         if key in body and isinstance(body[key], datetime):
             body[key] = body[key].isoformat()
     return body
+
+
+_WORDINGS_PATH = "/api/v1/pdm/wordings"
 
 
 class CloudDriver(BaseStorage):
@@ -1676,7 +1686,7 @@ class CloudDriver(BaseStorage):
             try:
                 body = resp.json()
                 if isinstance(body, dict):
-                    error_code = body.get("error_code")
+                    error_code = body.get("error_code") or body.get("code")
                     raw_detail = body.get("detail")
                     detail = str(raw_detail) if raw_detail else None
             except Exception as err:
@@ -1700,6 +1710,69 @@ class CloudDriver(BaseStorage):
                 status_code=status,
                 path=path,
             )
+
+    # ------------------------------------------------------------------
+    # Wordings (the server's own list: own ones and those a teammate shares)
+    # ------------------------------------------------------------------
+
+    def wordings(self, user: str) -> builtins.list[StoredWording]:
+        """GET /api/v1/pdm/wordings. A server without them answers 404: it keeps none."""
+        try:
+            data = self._get(_WORDINGS_PATH).json()
+        except CloudNotFoundError:
+            raise NotImplementedError("this server keeps no wordings") from None
+        items = data.get("wordings") if isinstance(data, dict) else None
+        if not isinstance(items, builtins.list):
+            raise CloudStorageError("Wordings response missing 'wordings' list", path=_WORDINGS_PATH)
+        kept = []
+        for item in items:
+            try:
+                kept.append(self._payload_to_wording(item))
+            except (KeyError, TypeError, ValueError):
+                logger.warning("[PDM-Cloud] a wording from the server was set aside")
+        return kept
+
+    def save_wording(self, user: str, wording: StoredWording) -> StoredWording:
+        """POST /api/v1/pdm/wordings: 201 when new, 200 when it was already there."""
+        payload = {
+            "words": sorted(wording.words),
+            "kind": wording.kind,
+            "means": sorted(wording.means),
+        }
+        try:
+            data = self._post(_WORDINGS_PATH, payload).json()
+        except CloudNotFoundError:
+            raise NotImplementedError("this server keeps no wordings") from None
+        except CloudConflictError as exc:
+            if exc.error_code == "too_many_wordings":
+                raise WordingRefused("too_many_wordings") from None
+            raise
+        except CloudStorageError as exc:
+            if exc.status_code == 400:
+                raise WordingRefused("invalid_wording") from None
+            raise
+        return self._payload_to_wording(data)
+
+    def delete_wording(self, user: str, wording_id: str) -> bool:
+        """DELETE /api/v1/pdm/wordings/<id>: 204, or 404 when absent or not theirs to remove."""
+        try:
+            self._delete(f"{_WORDINGS_PATH}/{quote(str(wording_id), safe='')}")
+        except CloudNotFoundError:
+            return False
+        return True
+
+    @staticmethod
+    def _payload_to_wording(data: Any) -> StoredWording:
+        """A wording as the server sends it; fields it adds are ignored."""
+        when = str(data["confirmed_at"]).replace("Z", "+00:00")
+        return StoredWording(
+            id=str(data["id"]),
+            words=tuple(str(word) for word in data["words"]),
+            kind=str(data["kind"]),
+            means=tuple(str(word) for word in data["means"]),
+            confirmed_by=str(data["confirmed_by"]),
+            confirmed_at=datetime.fromisoformat(when),
+        )
 
     # ------------------------------------------------------------------
     # Serialisation helpers
