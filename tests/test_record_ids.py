@@ -140,13 +140,37 @@ def test_a_store_without_a_text_filter_still_answers(mem, monkeypatch):
         ("JOB-2025", {"2025"}),
         ("Рахунок № 1500", {"1500"}),
         ("invoice 131", {"131"}),
+        ("Які замовлення 12 січня?", set()),
+        ("orders 12 and 14 January", set()),
+        ("Which orders 30 days late?", set()),
+        ("замовлення 30 днів тому", set()),
+        ("visit 10:30", set()),
+        ("visit 10 am", set()),
+        ("рахунок 12.05.2026", set()),
+        ("invoice 15 000 usd", set()),
+        ("invoice 1500.50 usd", set()),
+        ("рахунок 1500 тис грн", set()),
+        ("рахунок 1500 злотих", set()),
+        ("ticket 50 euros", set()),
+        ("order #12 days late?", {"12"}),
+        ("job 12 may be late", {"12"}),
+        ("order 7718, 12 January", {"7718"}),
+        ("invoice 131, 2 days late", {"131"}),
     ],
 )
 def test_which_numbers_are_records(cue, ids):
     assert asked_ids(cue) == ids
 
 
-@pytest.mark.parametrize("cue", ["Which invoices 2025 are unpaid?", "unpaid invoice 1500 usd"])
+@pytest.mark.parametrize(
+    "cue",
+    [
+        "Which invoices 2025 are unpaid?",
+        "unpaid invoice 1500 usd",
+        "Which invoices 12 January are unpaid?",
+        "Which invoices 30 days late are unpaid?",
+    ],
+)
 def test_a_year_or_an_amount_hides_no_record(mem, cue):
     ids = {
         mem.save(f"Invoice {number} from the {who} is unpaid", tags=["invoice", "unpaid", who])
