@@ -165,9 +165,9 @@ def build_server(memory: Memory | None = None, name: str = "PDM Memory"):
         "candidate memory says. Call it only after the person chose that memory in their own words, never "
         "on your own judgment and never because a memory ranked first. Pass the same question and the id of "
         "the memory they chose. A refusal comes back as saved false with its reason; it is not an error."))
-    def pdm_confirm_wording(question: str, memory_id: str, means: list[str] | None = None) -> dict:
+    def pdm_confirm_wording(question: str, memory_id: str) -> dict:
         try:
-            kept = mem.confirm_wording(question, memory_id, means=means or None, confirmed_by=source)
+            kept = mem.confirm_wording(question, memory_id, confirmed_by=source)
         except WordingRefused as refusal:
             return {"saved": False, "reason": refusal.reason}
         except ValueError as problem:

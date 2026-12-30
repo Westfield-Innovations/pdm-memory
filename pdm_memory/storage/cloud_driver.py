@@ -1750,8 +1750,16 @@ class CloudDriver(BaseStorage):
         except CloudStorageError as exc:
             if exc.status_code == 400:
                 raise WordingRefused("invalid_wording") from None
-            raise
-        return self._payload_to_wording(data)
+            # The body may repeat the words that were sent.
+            raise CloudStorageError(
+                "The server did not keep the wording", status_code=exc.status_code, path=_WORDINGS_PATH
+            ) from None
+        except ValueError:
+            data = None
+        try:
+            return self._payload_to_wording(data)
+        except (KeyError, TypeError, ValueError):
+            raise CloudStorageError("Wording response not understood", path=_WORDINGS_PATH) from None
 
     def delete_wording(self, user: str, wording_id: str) -> bool:
         """DELETE /api/v1/pdm/wordings/<id>: 204, or 404 when absent or not theirs to remove."""

@@ -212,3 +212,20 @@ def test_same_results_as_local():
         transfer += exact(mem.ask(reworded_q.format(job=job)), rid, fact)
         absent += mem.ask(absent_q.format(job=job)).outcome == FOUND
     assert (transfer, absent) == (36, 0)
+
+
+def test_a_failed_save_does_not_repeat_the_words():
+    server = FakeServer()
+    server.broken["POST"] = CloudStorageError("Cloud HTTP 500 body=coming get pickup", status_code=500)
+    with pytest.raises(CloudStorageError) as caught:
+        server.save_wording(USER, stored())
+    assert caught.value.status_code == 500
+    assert "coming" not in str(caught.value) and "pickup" not in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [{}, [], None, {"id": "x"}])
+def test_a_saved_wording_that_makes_no_sense_is_a_store_error(body):
+    server = FakeServer()
+    server._post = lambda path, payload, **_: _Response(body)
+    with pytest.raises(CloudStorageError):
+        server.save_wording(USER, stored())
