@@ -87,6 +87,16 @@ def asked_ids(cue: str | None) -> frozenset[str]:
     return frozenset(_named(text) | set(_BARE_RE.findall(text)))
 
 
+_NOUN_RE = re.compile(rf"\b{_NOUN}\b", re.IGNORECASE)
+
+
+def strip_record_names(text: str) -> str:
+    """*text* without the records it names: "job 7718", a bare 7718, a lone "job"."""
+    text = _NAMED_RE.sub(" ", text)
+    text = _BARE_RE.sub(" ", text)
+    return _NOUN_RE.sub(" ", text)
+
+
 def names_any(text: str, tags: Collection[str], ids: Collection[str]) -> bool:
     """Whether a fact carries one of *ids*, as a whole number in its text or tags."""
     if any(re.search(rf"(?<![\d.,]){re.escape(num)}(?!\d|[.,]\d)", text) for num in ids):
