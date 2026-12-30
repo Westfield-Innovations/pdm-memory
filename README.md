@@ -173,6 +173,31 @@ mem.report_coverage_gap("failure-feed", now - timedelta(hours=6), now)  # a feed
 something it rests on is in doubt, or when it is a safety claim nobody has
 checked (a duck). The memory returns qualified hits; the caller decides.
 
+### Ask about one record
+
+`ask()` answers a question about one record (a job, an order, a trailer) only when
+one fact of that record explains every word of it. Otherwise it returns the
+candidates and the words nothing explains, so you can ask the person which one
+they meant. It writes nothing and calls no model. It checks English questions.
+
+```python
+asked = mem.ask("When are they coming to get 7718?")
+asked.outcome      # "found", "unclear" or "missing"
+asked.reason       # "", "unexplained", "several_fit", "status_changed", "no_record", ...
+asked.unexplained  # ("coming", "get"): the words no fact explains
+asked.hits         # the facts that answer, or the candidates
+
+# The person picked the pickup fact in their own words. Only now is it learned.
+mem.confirm_wording("When are they coming to get 7718?", asked.hits[0].id)
+mem.ask("When are they coming to get 7719?")   # found, with 7719's own fact
+mem.forget_wording(mem.wordings()[0].id)       # asks again
+```
+
+A wording holds the words, the kind of question and what they mean; never the
+question, the record id or the value. Nothing is learned by asking, by ranking or
+by `touch`. `confirm_wording` raises `WordingRefused` and its `reason` says which
+rule refused. Wordings are not part of a backup, a sync or an export.
+
 ### Settle claims (PDM v1.9)
 
 A claim holds one verdict: `on_time`, `late`, `observed_absent`, `not_by_due`

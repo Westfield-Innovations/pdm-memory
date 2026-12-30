@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: `Memory.ask(question)` answers a question about one record only when one
+  fact explains all of it, and returns the candidates and the unexplained words
+  otherwise. `confirm_wording`, `wordings` and `forget_wording` keep a wording a
+  person confirmed in SQLite and Postgres stores. `recall`, `retrieve` and
+  `search` are unchanged. Wordings are not in backups, sync or exports.
 - Fix: the guard cleared an action that names a forbidden thing in another form:
   "надішли листа клієнту" passed "Ніколи не надсилай листи клієнтам". Ukrainian
   and Russian words are now compared without their endings, and a verb without
