@@ -38,7 +38,7 @@ def call(server, name, args=None):
 def payload(result):
     """The JSON a tool returned: a list for list results, else one object."""
     items = [json.loads(c.text) for c in result.content]
-    return items[0] if len(items) == 1 and not isinstance(items[0], list) else items
+    return items[0] if len(items) == 1 else items
 
 
 def tool_names(server):

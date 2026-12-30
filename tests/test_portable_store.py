@@ -56,6 +56,7 @@ SCHEMA_FINGERPRINTS = {
     1: "1d88fd7dea8d27181f913bdbcc16247daaecc175ca48026bf15a20e14bca0bcb",
     2: "d1d7f7ac6757f8e3fa4e404eb131550b312f4be9ee744bd6b1e1eea678d3cee9",
     3: "ad5d7cafdaa4de2f29040718bc01876bb2421d831385b59f1b7eca376cefdd86",
+    4: "ee009ba15846d6f32751af5b17c5773815a8f15014e100e213dae41b372fe281",
 }
 
 
